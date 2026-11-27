@@ -1,4 +1,6 @@
 .PHONY: verify
+# Syft opens the daemon directly. Give it the same endpoint as the Docker CLI.
+verify: export DOCKER_HOST := $(or $(DOCKER_HOST),$(shell docker context inspect --format '{{.Endpoints.docker.Host}}'))
 verify: export GOWORK := off
 verify:
 	command -v uv
