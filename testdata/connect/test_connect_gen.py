@@ -749,6 +749,8 @@ async def silent_upstream():
     held, faces = [], []
     state = {"close_after": None, "received": bytearray(), "mid_frame": None, "preface": SETTINGS}
 
+    state["read_complete"] = asyncio.Event()
+
     async def accept(reader, writer):
         held.append(writer)
         writer.write(state["preface"])  # a server's connection preface
@@ -767,8 +769,14 @@ async def silent_upstream():
             await asyncio.sleep(state["close_after"])
             writer.close()
             return
-        while chunk := await reader.read(65536):
-            state["received"] += chunk
+        try:
+            while chunk := await reader.read(65536):
+                state["received"] += chunk
+        except ConnectionResetError:
+            # A refused connection may reset while this peer still has unread SETTINGS.
+            pass
+        finally:
+            state["read_complete"].set()
 
     upstream = await asyncio.start_server(accept, "127.0.0.1", 0)
     port = upstream.sockets[0].getsockname()[1]
@@ -1068,6 +1076,8 @@ async def test_a_client_whose_first_frame_is_not_its_settings_is_refused(
     closed, got = await exchange(await face(), PREFACE + opening, 2)
     assert closed
     assert _refusal(got) == (code, reason)
+    # The client can observe EOF before the upstream reader consumes its final bytes.
+    await asyncio.wait_for(state["read_complete"].wait(), timeout=2)
     assert bytes(state["received"]) == PREFACE  # the frame never reached the server
 
 

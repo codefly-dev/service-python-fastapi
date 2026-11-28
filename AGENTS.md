@@ -72,7 +72,7 @@ within reach.
 Derived from `.github/workflows/ci.yml`, which delegates to core's shared
 `go-service-ci.yml`, pinned to the linked Core candidate (`18555ee1`; move it with
 the core bump), and adds a `race` job of its own. Go comes from `go.mod`
-(1.27.4). All of it runs locally:
+(1.27.4). Run all three CI lanes locally with `make verify`, using uv, Syft v1.48.0, Docker and Nix. The individual Go checks are:
 
 ```bash
 go build ./...          # CI: build job
