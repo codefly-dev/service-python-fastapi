@@ -4,10 +4,12 @@ server: every protocol it serves answers through that server, interceptors inclu
 import asyncio
 import base64
 import collections
+import contextlib
 import os
 import sys
 import json
 import struct
+from unittest.mock import AsyncMock, Mock
 
 import connect_gen
 import grpc
@@ -1799,7 +1801,23 @@ async def test_http_cardinality_refusal_never_enters_backend(method, media, supp
         assert not intercepted.is_set(), "unsupported HTTP request entered the interceptor before refusal"
         assert not entered.is_set(), "unsupported HTTP request entered the backend before refusal"
     finally:
+        await _close_refused_exchange(writer, face, server)
+
+
+async def _close_refused_exchange(writer, face, server):
+    async with contextlib.AsyncExitStack() as cleanup:
+        cleanup.push_async_callback(server.stop, None)
+        cleanup.push_async_callback(face.stop)
         writer.close()
-        await writer.wait_closed()
-        await face.stop()
-        await server.stop(None)
+        # An early refusal can reset a socket with unread request bytes.
+        with contextlib.suppress(ConnectionResetError):
+            await writer.wait_closed()
+
+
+async def test_refused_exchange_stops_both_servers_when_peer_resets():
+    writer = Mock(wait_closed=AsyncMock(side_effect=ConnectionResetError))
+    face, server = AsyncMock(), AsyncMock()
+    await _close_refused_exchange(writer, face, server)
+    writer.close.assert_called_once_with()
+    face.stop.assert_awaited_once_with()
+    server.stop.assert_awaited_once_with(None)
