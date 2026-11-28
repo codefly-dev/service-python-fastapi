@@ -102,8 +102,8 @@ func TestNativeAgentOwnershipLifecycle(t *testing.T) {
 		t.Fatalf("preview: %v", err)
 	}
 	expected, err := runners.ParseProcessGroupRecoveryExpectation(preview)
-	if err != nil || expected.Namespace != "authenticated-v2" || expected.PGID != a.group.PGID() || expected.Owner.PID != a.owner.PID || expected.Owner.BootID != a.owner.BootID || expected.Owner.StartID != a.owner.StartID {
-		t.Fatalf("actual agent did not write the expected v2 registration: %+v, %v", expected, err)
+	if err != nil || expected.Namespace != "workspace-authenticated-v1" || expected.PGID != a.group.PGID() || expected.Owner.PID != a.owner.PID || expected.Owner.BootID != a.owner.BootID || expected.Owner.StartID != a.owner.StartID {
+		t.Fatalf("actual agent did not write the expected workspace v1 registration: %+v, %v", expected, err)
 	}
 	t.Logf("orphan preview: %s", preview)
 	assertNativeOwnership(t, ctx, a, false)
