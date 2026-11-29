@@ -4,10 +4,12 @@ server: every protocol it serves answers through that server, interceptors inclu
 import asyncio
 import base64
 import collections
+import contextlib
 import os
 import sys
 import json
 import struct
+from unittest.mock import AsyncMock, Mock
 
 import connect_gen
 import grpc
@@ -749,6 +751,8 @@ async def silent_upstream():
     held, faces = [], []
     state = {"close_after": None, "received": bytearray(), "mid_frame": None, "preface": SETTINGS}
 
+    state["read_complete"] = asyncio.Event()
+
     async def accept(reader, writer):
         held.append(writer)
         writer.write(state["preface"])  # a server's connection preface
@@ -767,8 +771,14 @@ async def silent_upstream():
             await asyncio.sleep(state["close_after"])
             writer.close()
             return
-        while chunk := await reader.read(65536):
-            state["received"] += chunk
+        try:
+            while chunk := await reader.read(65536):
+                state["received"] += chunk
+        except ConnectionResetError:
+            # A refused connection may reset while this peer still has unread SETTINGS.
+            pass
+        finally:
+            state["read_complete"].set()
 
     upstream = await asyncio.start_server(accept, "127.0.0.1", 0)
     port = upstream.sockets[0].getsockname()[1]
@@ -1068,6 +1078,8 @@ async def test_a_client_whose_first_frame_is_not_its_settings_is_refused(
     closed, got = await exchange(await face(), PREFACE + opening, 2)
     assert closed
     assert _refusal(got) == (code, reason)
+    # The client can observe EOF before the upstream reader consumes its final bytes.
+    await asyncio.wait_for(state["read_complete"].wait(), timeout=2)
     assert bytes(state["received"]) == PREFACE  # the frame never reached the server
 
 
@@ -1789,7 +1801,23 @@ async def test_http_cardinality_refusal_never_enters_backend(method, media, supp
         assert not intercepted.is_set(), "unsupported HTTP request entered the interceptor before refusal"
         assert not entered.is_set(), "unsupported HTTP request entered the backend before refusal"
     finally:
+        await _close_refused_exchange(writer, face, server)
+
+
+async def _close_refused_exchange(writer, face, server):
+    async with contextlib.AsyncExitStack() as cleanup:
+        cleanup.push_async_callback(server.stop, None)
+        cleanup.push_async_callback(face.stop)
         writer.close()
-        await writer.wait_closed()
-        await face.stop()
-        await server.stop(None)
+        # An early refusal can reset a socket with unread request bytes.
+        with contextlib.suppress(ConnectionResetError):
+            await writer.wait_closed()
+
+
+async def test_refused_exchange_stops_both_servers_when_peer_resets():
+    writer = Mock(wait_closed=AsyncMock(side_effect=ConnectionResetError))
+    face, server = AsyncMock(), AsyncMock()
+    await _close_refused_exchange(writer, face, server)
+    writer.close.assert_called_once_with()
+    face.stop.assert_awaited_once_with()
+    server.stop.assert_awaited_once_with(None)

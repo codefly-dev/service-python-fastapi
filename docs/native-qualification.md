@@ -3,13 +3,13 @@
 FastAPI owns its uvicorn lifecycle; generic `service-python` supplies shared
 Python tooling and retains its own no-op Runtime. Native FastAPI launches use
 Core's `NewNativeEnvironment` and `NativeProc`, which owns authenticated process
-group registration, birth checks and termination. Core v0.19.10 is the published
-dependency; explicit orphan recovery remains Core's protocol consumed by CLI.
+group registration, birth checks and termination. The agent writes a
+`workspace-authenticated-v1` registration. Core defines the recovery protocol
+and the CLI consumes it.
 No registry, process matcher or recovery implementation belongs in this agent.
 
-Use the maintained `codefly agent deps --pin v0.19.10` operation to adopt the
-published module, and `codefly agent build --native-only` to package/install the
-agent and adjacent SBOM. Keep the manifest version unchanged for local builds.
+Use `codefly agent build --native-only` to package and install the agent
+and its adjacent SBOM. Keep the manifest version unchanged for local builds.
 Use a disposable OS `HOME` and `CODEFLY_HOME` for those commands; do not use an
 incident or shared agent home. The installed binary is local qualification,
 not evidence that a version bearing the same label was published or adopted.
@@ -23,6 +23,21 @@ FASTAPI_QUALIFICATION_CLI=/absolute/qualified/codefly \
 GOWORK=off go test -count=1 -v -run '^TestNativeAgentOwnershipLifecycle$' .
 ```
 
+For sibling development, use the same source branch and collection for both
+agent builds and the test. From the collection root, with a disposable
+`HOME` and `CODEFLY_HOME` already configured:
+
+```sh
+./cli/codefly --source-branch "$branch" agent build --native-only --dir service-go
+./cli/codefly --source-branch "$branch" agent build --native-only --dir service-python-fastapi
+FASTAPI_NATIVE_AGENT_HOME="$CODEFLY_HOME" FASTAPI_QUALIFICATION_CLI="$PWD/cli/codefly" \
+  ./cli/codefly --source-branch "$branch" local-sources exec --dir service-python-fastapi -- \
+  go test -count=1 -v -run '^TestNativeAgentOwnershipLifecycle$' .
+```
+
+Set `branch` to the shared development branch. Local-source installations
+live under a separate directory within the disposable Codefly home.
+
 The test creates a separate temporary OS home for registry authentication and
 two disposable services. Core's authenticated manager starts each actual agent;
 gRPC Load/Init/Start run real uvicorn workloads. Core resolves temporary network
@@ -35,7 +50,7 @@ After restart it requires the current full owner identity to equal that original
 birth before Core's identity-bound signal kills only the disposable agent owner.
 A stale-birth negative must be refused by that guard, with both original owners
 and uvicorn workload births still alive, before the valid owner-death case.
-The existing CLI previews that exact authenticated-v2 orphan, then consumes its
+The existing CLI previews the orphan identified by that workspace v1 registration, then consumes its
 unchanged receipt to recover it. The sibling must still retain its exact birth
 and live owner, and its ordinary Stop must also remove its registration.
 

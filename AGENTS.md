@@ -20,6 +20,10 @@ It does **not** own:
 
 When the change you need belongs to one of those, it gets made there.
 
+## How you build here
+
+Follow the [development contract](docs/development-contract.md) for SDK dependencies, generated contracts, local fixtures and validation order.
+
 ## How to behave
 
 Fleet standard — [handbook#68](https://github.com/obin-ai/handbook/issues/68).
@@ -28,10 +32,9 @@ a user's Python process: nearly every defect is observed as "the service does
 not come up", and the local substitute for whatever did not resolve is always
 within reach.
 
-- **Prove reuse before you build**, and **build the simplest thing that works;
-  size is the signal**: fill a gap on what the platform already has, keep a
-  coding task to about **500 hand-written lines**, and past **2,000** **stop and
-  ask the user**. Both in full, with their tells, in [the
+- **Prove reuse before you build**, and **build the simplest thing that
+  works**: fill a gap on what the platform already has, and name the one
+  responsibility the change adds. Both in full, with their tells, in [the
   handbook](https://github.com/obin-ai/handbook/blob/main/AGENTS.md).
 - **A gap in the tooling is a bug in the tooling — never a reason to reach
   around it.** When something needs a step `codefly`, `uv` or a companion image
@@ -67,9 +70,9 @@ within reach.
 ## Build and test
 
 Derived from `.github/workflows/ci.yml`, which delegates to core's shared
-`go-service-ci.yml`, pinned to the linked core's tag (`@v0.19.13`; move it with
+`go-service-ci.yml`, pinned to the linked Core candidate (`18555ee1`; move it with
 the core bump), and adds a `race` job of its own. Go comes from `go.mod`
-(1.27.3). All of it runs locally:
+(1.27.4). Run all three CI lanes locally with `make verify`, using uv, Syft v1.48.0, Docker and Nix. The individual Go checks are:
 
 ```bash
 go build ./...          # CI: build job
