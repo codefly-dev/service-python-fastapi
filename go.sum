@@ -43,8 +43,8 @@ github.com/codefly-dev/authority/libraries/authority-client/go v0.2.1-0.20261125
 github.com/codefly-dev/authority/libraries/authority-client/go v0.2.1-0.20261125191925-75e89768397f/go.mod h1:lEmtauB0vl1UiSAjPT67sYUueg8RvfGs/ajn3R59aGo=
 github.com/codefly-dev/authority/libraries/hop/go v0.2.1-0.20261125191925-75e89768397f h1:qWpkWwnjYP9nM8XrOfLqWQxlS0mh2U+1h10OmSBaHDo=
 github.com/codefly-dev/authority/libraries/hop/go v0.2.1-0.20261125191925-75e89768397f/go.mod h1:EjaLHOQ6tfpbWpSrQ9vBZRGYxhvpESYxlcJEvUhPLVA=
-github.com/codefly-dev/core v0.19.38-0.20261125185931-18555ee1d782 h1:LyNBD+APp2r4VNLkBYESf6sUgyE40ONsDK7toSM3f/E=
-github.com/codefly-dev/core v0.19.38-0.20261125185931-18555ee1d782/go.mod h1:o1QL2R07T7loFtNmf4LgYFVTzR5OPWKwvmTE09iob6k=
+github.com/codefly-dev/core v0.19.39 h1:WL1J1NulTXnSCPtdMJuaS++aa+bCCWDlp4/rQkRBuUA=
+github.com/codefly-dev/core v0.19.39/go.mod h1:o1QL2R07T7loFtNmf4LgYFVTzR5OPWKwvmTE09iob6k=
 github.com/codefly-dev/gortk v0.2.0 h1:7bOlS5valYz2zil+fZctQNcPCYBcPj86abcw9N8h1hQ=
 github.com/codefly-dev/gortk v0.2.0/go.mod h1:dDWUMFgAP063OCGhTEpV7FFUj9+zTcxxO/nV80VKEwg=
 github.com/codefly-dev/service-python v0.0.67-0.20261125193739-fd74b25c8de9 h1:DXPGfFSTvnRA6PEaPwtmwd1VD5CcDJ88Jwz0EC9wM/M=
