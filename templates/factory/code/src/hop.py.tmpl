@@ -283,7 +283,6 @@ async def _replay_store(closing: AsyncExitStack):
             "single-use, so its nonce is reserved in a durable store every replica shares"
         )
     import asyncpg
-
     from codefly_hop import replaypg
 
     pool = await asyncpg.create_pool(connection)
@@ -315,7 +314,6 @@ async def _reservations_exist(pool) -> None:
     refuses to start and the restart finds the table committed.
     """
     import asyncpg
-
     from codefly_hop import replaypg
 
     racing = (

@@ -68,7 +68,6 @@ from httpx import ASGITransport, AsyncClient
 from codefly_hop_entry import app as served
 from src.hop import ADMISSION, LocalReservations
 
-
 AUDIENCE = os.environ["CODEFLY__MODULE"]
 ISSUER = "fixture-authority"
 # The lifetime the hop signs an admission for, and the scopes a fixture caller
@@ -140,7 +139,8 @@ class Authority:
         )
         return response
 
-    def Keys(self, _request, timeout=None):  # noqa: N802 - the generated stub's name
+    # Named as the generated stub names it.
+    def Keys(self, _request, timeout=None):
         """``Keys`` as the authority interface's generated client answers it;
         the verifier reads the published keys through exactly this."""
         return self.keys()
@@ -195,7 +195,7 @@ class Authority:
         }
         # The hop writes no empty header, and the verifier compares what it
         # wrote against the authenticated context.
-        return dict((key, value) for key, value in headers.items() if value)
+        return {key: value for key, value in headers.items() if value}
 
 
 @pytest.fixture

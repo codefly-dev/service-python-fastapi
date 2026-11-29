@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from src import hop
 
+
 def _service_manifest_reachable() -> bool:
     # codefly.init() walks parent directories for service.codefly.yaml but does
     # not stop at the filesystem root, so it loops forever when the manifest is

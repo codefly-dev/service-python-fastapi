@@ -6,7 +6,7 @@ require (
 	github.com/codefly-dev/authority/libraries/authority-client/go v0.2.1-0.20261125191925-75e89768397f
 	github.com/codefly-dev/authority/libraries/hop/go v0.2.1-0.20261125191925-75e89768397f
 	github.com/codefly-dev/core v0.19.39
-	github.com/codefly-dev/service-python v0.0.67-0.20261125193739-fd74b25c8de9
+	github.com/codefly-dev/service-python v0.0.67
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.85.0

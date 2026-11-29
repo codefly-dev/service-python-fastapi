@@ -95,7 +95,8 @@ _WRAP = HopAdmission(
     preflight_headers=_PREFLIGHT_HEADERS,
 )
 
-from src.main import app as application  # noqa: E402 - after the reads above
+# Imported here, after the reads above.
+from src.main import app as application
 
 _WRAP.app = application
 

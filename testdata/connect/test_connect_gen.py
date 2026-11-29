@@ -1804,6 +1804,49 @@ async def test_http_cardinality_refusal_never_enters_backend(method, media, supp
         await _close_refused_exchange(writer, face, server)
 
 
+@pytest.mark.parametrize("method,media,status", [
+    ("Collect", "application/json", 501),  # refused for its cardinality
+    ("Say", "text/plain", 415),            # refused at the HTTP layer
+])
+async def test_http_refusal_reaches_a_client_still_sending_its_body(method, media, status):
+    """A refusal is written at the request's headers, so a body within the bound is
+    still arriving when it is. Closing the socket on those unread bytes resets the
+    connection, and a reset takes the answer with it: the face ends its own side and
+    reads the rest out instead, so the client reads the whole refusal, then a clean
+    end, and has sent every byte it meant to."""
+    server = grpc.aio.server()
+    port = server.add_insecure_port("127.0.0.1:0")
+    await server.start()
+    face = await connect_gen.serve(0, port, host="127.0.0.1")
+    reader, writer = await asyncio.open_connection("127.0.0.1", face.port)
+    conn = h11.Connection(h11.CLIENT)
+    # More than the face buffers before it answers, and less than its message bound.
+    body = b" " * (1024 * 1024)
+    try:
+        writer.write(conn.send(h11.Request(
+            method="POST", target=f"/echo.v1.Echo/{method}",
+            headers=[("host", "localhost"), ("content-type", media),
+                     ("content-length", str(len(body))), ("connection", "close")],
+        )))
+        writer.write(conn.send(h11.Data(data=body)))
+        writer.write(conn.send(h11.EndOfMessage()))
+        conn.receive_data(await asyncio.wait_for(reader.read(), 5))
+        response = conn.next_event()
+        assert response.status_code == status
+        while isinstance(event := conn.next_event(), h11.Data):
+            pass
+        assert isinstance(event, h11.EndOfMessage)
+        await asyncio.wait_for(writer.drain(), 5)
+        writer.close()
+        await writer.wait_closed()
+        # The face ends the connection once the client has: nothing is left waiting.
+        async with asyncio.timeout(2):
+            while face._connections:
+                await asyncio.sleep(0.01)
+    finally:
+        await _close_refused_exchange(writer, face, server)
+
+
 async def _close_refused_exchange(writer, face, server):
     async with contextlib.AsyncExitStack() as cleanup:
         cleanup.push_async_callback(server.stop, None)
