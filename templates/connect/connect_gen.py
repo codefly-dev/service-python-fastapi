@@ -282,7 +282,7 @@ async def serve(
             await connection.serve(reader, writer)
         except asyncio.CancelledError:
             pass
-        except Exception:  # one connection's failure never stops the listener
+        except Exception:  # noqa: BLE001 - one connection's failure never stops the listener
             _log.exception("connect face: connection failed")
         finally:
             face._connections.discard(task)
@@ -582,10 +582,14 @@ class _Connection:
                 calls.discard(stream)
             # A lower odd stream id opens nothing: trailers on a call, or a stream the
             # server refuses as closed.
-            if refusing and stream == refusing and kind in (_HEADERS, _CONTINUATION):
-                if flags & _END_HEADERS_FLAG:
-                    refusing = 0
-                    return _rst_stream(stream, _CANCEL)  # after its header block
+            if (
+                refusing
+                and stream == refusing
+                and kind in (_HEADERS, _CONTINUATION)
+                and flags & _END_HEADERS_FLAG
+            ):
+                refusing = 0
+                return _rst_stream(stream, _CANCEL)  # after its header block
             return None
 
         def from_server(kind, flags, stream, payload):
@@ -601,7 +605,6 @@ class _Connection:
                 # Streams above the last one the server processes are never answered.
                 last_stream = struct.unpack_from(">I", payload)[0] & 0x7FFFFFFF
                 calls.difference_update({call for call in calls if call > last_stream})
-            return None
 
         client, server = _Frames(from_client), _Frames(from_server, scan_settings=True)
 

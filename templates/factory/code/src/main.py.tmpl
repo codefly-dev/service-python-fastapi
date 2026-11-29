@@ -1,3 +1,6 @@
+{{ if .GRPCEnabled -}}
+import importlib
+{{ end -}}
 import os
 
 from codefly_sdk import codefly
@@ -102,7 +105,8 @@ async def _start_grpc():
     _grpc_server = await _grpc_serve(port, hop.ADMISSION)
     if os.environ.get("CODEFLY_CONNECT_PORT"):
         try:
-            import src.rpc.connect_gen as connect_gen
+            # By its full name, so the module that is missing is the one named below.
+            connect_gen = importlib.import_module("src.rpc.connect_gen")
         except ModuleNotFoundError as missing:
             if missing.name != "src.rpc.connect_gen":
                 raise
