@@ -132,6 +132,9 @@ _GOAWAY_GRACE_S = 5.0
 # The most of a GOAWAY payload the relay reads (the last stream, the code, the start of
 # the reason); the rest is skipped. A SETTINGS frame is scanned whole, keeping nothing.
 _CONTROL_PAYLOAD = 256
+# How long a connection refused before its request body was read stays open for that
+# body, so the refusal is not lost with it (see ``_Connection._linger``).
+_LINGER_S = 2.0
 _ENVELOPE = struct.Struct(">BI")
 _COMPRESSED, _END_STREAM, _TRAILERS = 0x01, 0x02, 0x80
 _STATUS_DETAILS = "grpc-status-details-bin"
@@ -279,7 +282,7 @@ async def serve(
             await connection.serve(reader, writer)
         except asyncio.CancelledError:
             pass
-        except Exception:  # one connection's failure never stops the listener
+        except Exception:  # noqa: BLE001 - one connection's failure never stops the listener
             _log.exception("connect face: connection failed")
         finally:
             face._connections.discard(task)
@@ -579,10 +582,14 @@ class _Connection:
                 calls.discard(stream)
             # A lower odd stream id opens nothing: trailers on a call, or a stream the
             # server refuses as closed.
-            if refusing and stream == refusing and kind in (_HEADERS, _CONTINUATION):
-                if flags & _END_HEADERS_FLAG:
-                    refusing = 0
-                    return _rst_stream(stream, _CANCEL)  # after its header block
+            if (
+                refusing
+                and stream == refusing
+                and kind in (_HEADERS, _CONTINUATION)
+                and flags & _END_HEADERS_FLAG
+            ):
+                refusing = 0
+                return _rst_stream(stream, _CANCEL)  # after its header block
             return None
 
         def from_server(kind, flags, stream, payload):
@@ -598,7 +605,6 @@ class _Connection:
                 # Streams above the last one the server processes are never answered.
                 last_stream = struct.unpack_from(">I", payload)[0] & 0x7FFFFFFF
                 calls.difference_update({call for call in calls if call > last_stream})
-            return None
 
         client, server = _Frames(from_client), _Frames(from_server, scan_settings=True)
 
@@ -754,13 +760,41 @@ class _Connection:
                 await self._dispatch(exchange, event, conn, reader)
             except _Plain as refusal:
                 await exchange.plain(refusal)
-                return  # the body may be unread: the connection cannot be reused
+                # The body may be unread: the connection cannot be reused.
+                await self._linger(conn, reader, writer)
+                return
             except (TimeoutError, h11.RemoteProtocolError, ConnectionError):
                 return
             if conn.our_state is not h11.DONE or conn.their_state is not h11.DONE:
+                await self._linger(conn, reader, writer)
                 return
             conn.start_next_cycle()
             timeout = self.idle_timeout
+
+    async def _linger(self, conn, reader, writer):
+        """End an exchange answered before its request body was read, without losing
+        the answer. Closing a socket that holds unread bytes, or that receives more
+        afterwards, resets the connection, and a reset discards what the client has
+        not read yet: the refusal itself. So the face ends its own side, which is the
+        end of the answer for a client reading to it, and reads the client's bytes out
+        until the client ends too. It reads no more than one request body within the
+        bound, for no longer than ``_LINGER_S``; past either the connection is closed
+        as it was before. A request read whole, and an answer the face did not
+        finish, are not held."""
+        if conn.their_state is not h11.SEND_BODY:
+            return
+        if conn.our_state not in (h11.DONE, h11.MUST_CLOSE):
+            return
+        remaining = self.limit + _ENVELOPE.size
+        try:
+            async with asyncio.timeout(_LINGER_S):
+                await writer.drain()
+                if writer.can_write_eof():
+                    writer.write_eof()
+                while remaining > 0 and (data := await reader.read(65536)):
+                    remaining -= len(data)
+        except (TimeoutError, ConnectionError):
+            return
 
     async def _body(self, conn, reader, request):
         bound = self.limit + _ENVELOPE.size

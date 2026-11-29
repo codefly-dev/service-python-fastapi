@@ -1,13 +1,11 @@
 import contextvars
 import inspect
 
+import api_pb2 as pb2  # noqa: F401 - re-exported: callers reach the messages as server.pb2
+import api_pb2_grpc as pb2_grpc
 import grpc
-
 from codefly_hop import Unauthenticated
 from grpc_health.v1 import health_pb2, health_pb2_grpc
-
-import api_pb2 as pb2
-import api_pb2_grpc as pb2_grpc
 
 from src.hop import Admission
 from src.rpc.servicer import EchoServicer
