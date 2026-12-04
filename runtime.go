@@ -372,6 +372,15 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 		}
 		dockerEnv.WithMount(uvCache, "/uv-cache")
 		dockerEnv.WithEnvironmentVariables(ctx, resources.Env("UV_CACHE_DIR", "/uv-cache"))
+
+		// The venv may link to a uv-managed interpreter. Give those interpreters
+		// their own persistent home, separate from uv's disposable download cache.
+		uvPython, err := s.LocalDirCreate(ctx, ".cache/container/uv-python")
+		if err != nil {
+			return nil, "", s.Wool.Wrapf(err, "cannot create uv interpreter location")
+		}
+		dockerEnv.WithMount(uvPython, "/uv-python")
+		dockerEnv.WithEnvironmentVariables(ctx, resources.Env("UV_PYTHON_INSTALL_DIR", "/uv-python"))
 		env = dockerEnv
 
 	case s.Base.Runtime.IsNixRuntime():
