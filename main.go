@@ -128,8 +128,8 @@ type Settings struct {
 var runtimeImage = &resources.DockerImage{
 	Repository: resources.ImageRegistry,
 	Name:       "python",
-	Tag:        "0.0.15",
-	Digest:     "sha256:de2d6dcb55b98fcd53d39d5d6f98f466090167c8a38cc29912b70b704f57e16c",
+	Tag:        "0.0.16",
+	Digest:     "sha256:a1926b8cbf6f75acefd1b70673004bc91457bf13f2ca15135ca536203055c40c",
 }
 
 // uvVersion is the uv the emitted build recipe resolves its lockfile with.

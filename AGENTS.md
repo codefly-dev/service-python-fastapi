@@ -176,6 +176,7 @@ into `templates/factory/code/pyproject.toml.tmpl` yourself.
   refuses, or whose URL begins an undeclared locked one (insteadOf is a
   prefix match), is not declared; a warning says why. An image whose own git
   config already rewrites a declared URL keeps that rewrite (git prefers it).
+- Container dependency sync stages the locked Git sources using the host Git configuration. The container receives a read-only mount of verified mirrors for that service and naming scope. uv reads the original lock with `--locked`. The sync removes the staged mirrors when it finishes.
 - The container runner uses the host numeric UID. Its venv, uv download cache
   and managed Python installations live in separate writable mounts so a venv
   can reuse its interpreter across container restarts.

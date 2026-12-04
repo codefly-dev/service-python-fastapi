@@ -205,45 +205,8 @@ func TestLockedGitSourceBuildsFromTheSuppliedMirror(t *testing.T) {
 			t.Skipf("%s is not installed: the git source image cannot be built", tool)
 		}
 	}
-	const repository = "https://git.example.invalid/example/libraries"
-	work := t.TempDir()
-	library := filepath.Join(work, "libraries")
-	writeFile(t, filepath.Join(library, "lib", "pyproject.toml"), `[project]
-name = "example-git-lib"
-version = "0.3.0"
-requires-python = ">=3.10"
-
-[build-system]
-requires = ["uv_build>=0.8,<0.13"]
-build-backend = "uv_build"
-`)
-	writeFile(t, filepath.Join(library, "lib", "src", "example_git_lib", "__init__.py"), "")
-	identity := []string{"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com"}
-	run(t, library, nil, "git", "init", "-q")
-	run(t, library, nil, "git", "add", "-A")
-	run(t, library, identity, "git", "commit", "-qm", "library")
-	commit := run(t, library, nil, "git", "rev-parse", "HEAD")
-	served := filepath.Join(work, "served.git")
-	run(t, work, nil, "git", "clone", "-q", "--bare", library, served)
-
 	builder, _ := createdBuilder(t)
-	writeFile(t, filepath.Join(builder.SourceLocation, "pyproject.toml"), fmt.Sprintf(`[project]
-name = "example-service"
-version = "0.1.0"
-requires-python = ">=3.10"
-dependencies = ["example-git-lib"]
-
-[tool.uv]
-package = false
-
-[tool.uv.sources]
-example-git-lib = { git = %q, subdirectory = "lib", rev = %q }
-`, repository, commit))
-	rewrite := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url.file://" + served + ".insteadOf", "GIT_CONFIG_VALUE_0=" + repository, "UV_CACHE_DIR=" + filepath.Join(work, "uv-cache")}
-	run(t, builder.SourceLocation, rewrite, "uv", "lock", "-q")
-	lock, err := os.ReadFile(filepath.Join(builder.SourceLocation, "uv.lock"))
-	require.NoError(t, err)
-	require.Contains(t, string(lock), fmt.Sprintf("%s?subdirectory=lib&rev=%s#%s", repository, commit, commit))
+	work, repository, commit, served := lockedRuntimeFixture(t, builder.SourceLocation)
 
 	outputDir := t.TempDir()
 	plan := emitRecipe(t, builder, outputDir)
@@ -387,4 +350,48 @@ func TestGitSourceMappingInTheBuilderImage(t *testing.T) {
 			"git ls-remote --get-url "+mono+"@v1 && git ls-remote --get-url "+mono)
 		require.Equal(t, mono+"@v1\n"+mono+"\n", out)
 	})
+}
+
+func lockedRuntimeFixture(t *testing.T, source string) (work, repository, commit, served string) {
+	t.Helper()
+	repository = "https://git.example.invalid/example/libraries"
+	work = t.TempDir()
+	library := filepath.Join(work, "libraries")
+	writeFile(t, filepath.Join(library, "lib", "pyproject.toml"), `[project]
+name = "example-git-lib"
+version = "0.3.0"
+requires-python = ">=3.10"
+
+[build-system]
+requires = ["uv_build>=0.8,<0.13"]
+build-backend = "uv_build"
+`)
+	writeFile(t, filepath.Join(library, "lib", "src", "example_git_lib", "__init__.py"), "")
+	identity := []string{"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com"}
+	run(t, library, nil, "git", "init", "-q")
+	run(t, library, nil, "git", "add", "-A")
+	run(t, library, identity, "git", "commit", "-qm", "library")
+	commit = run(t, library, nil, "git", "rev-parse", "HEAD")
+	served = filepath.Join(work, "served.git")
+	run(t, work, nil, "git", "clone", "-q", "--bare", library, served)
+
+	writeFile(t, filepath.Join(source, "pyproject.toml"), fmt.Sprintf(`[project]
+name = "example-service"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["example-git-lib"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+example-git-lib = { git = %q, subdirectory = "lib", rev = %q }
+`, repository, commit))
+	rewrite := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url.file://" + served + ".insteadOf", "GIT_CONFIG_VALUE_0=" + repository, "UV_CACHE_DIR=" + filepath.Join(work, "uv-cache")}
+	run(t, source, rewrite, "uv", "lock", "-q")
+	lock, err := os.ReadFile(filepath.Join(source, "uv.lock"))
+	require.NoError(t, err)
+	require.Contains(t, string(lock), fmt.Sprintf("%s?subdirectory=lib&rev=%s#%s", repository, commit, commit))
+
+	return
 }
