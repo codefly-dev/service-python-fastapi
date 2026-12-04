@@ -45,7 +45,12 @@ package = false
 # Create. Lift it once a 7.1.x with manylinux wheels exists; the durable
 # fix is a uv.lock shipped with this template so a create never resolves
 # whatever PyPI published an hour ago.
-constraint-dependencies = ["multidict<7.1"]
+constraint-dependencies = [
+    "multidict<7.1",
+    # FastAPI 0.165.1 passes positional arguments to the OpenTelemetry logger.
+    # OpenTelemetry 1.46 requires keyword arguments, so every HTTP route fails.
+    "opentelemetry-api<1.46",
+]
 
 [tool.pytest.ini_options]
 # "." — not "src" — so the `from src.X` imports in the scaffolded tests
