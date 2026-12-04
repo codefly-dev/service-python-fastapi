@@ -74,7 +74,7 @@ func TestContainerEnvironmentCarriesAProjectOutsideTheWorkspace(t *testing.T) {
 	require.False(t, within(workspace, source),
 		"the fixture must place the project outside the workspace, as a composed module is")
 
-	env, _, err := runtime.CreateRunnerEnvironment(ctx)
+	env, cache, err := runtime.CreateRunnerEnvironment(ctx)
 	if err != nil {
 		t.Skipf("docker is not available: %v", err)
 	}
@@ -95,4 +95,28 @@ func TestContainerEnvironmentCarriesAProjectOutsideTheWorkspace(t *testing.T) {
 	proc.WithDir(source)
 	require.NoError(t, proc.Run(ctx), "uv's managed Python directory must be writable by the service user")
 	require.FileExists(t, runtime.Local(".cache/container/uv-python/write-probe"))
+
+	t.Run("locked private Git source", func(t *testing.T) {
+		_, repository, _, served := lockedRuntimeFixture(t, source)
+		t.Setenv("GIT_CONFIG_COUNT", "1")
+		t.Setenv("GIT_CONFIG_KEY_0", "url.file://"+served+".insteadOf")
+		t.Setenv("GIT_CONFIG_VALUE_0", repository)
+		originalLock, err := os.ReadFile(filepath.Join(source, "uv.lock"))
+		require.NoError(t, err)
+		noMirror, err := env.NewProcess("uv", "sync", "--locked")
+		require.NoError(t, err)
+		noMirror.WithDir(source)
+		require.Error(t, noMirror.Run(ctx), "the source can only be fetched using the host's Git configuration")
+		require.NoError(t, runtime.syncUV(ctx, env, cache))
+		result, err := os.ReadFile(filepath.Join(source, "uv.lock"))
+		require.NoError(t, err)
+		require.Equal(t, originalLock, result)
+		dirs, err := os.ReadDir(filepath.Join(cache, "git-sources", runtime.UniqueWithWorkspace()))
+		require.NoError(t, err)
+		require.Empty(t, dirs)
+		check, err := env.NewProcess("/venv/bin/python", "-c", "import importlib.metadata as m; assert m.version('example-git-lib') == '0.3.0'")
+		require.NoError(t, err)
+		check.WithDir(source)
+		require.NoError(t, check.Run(ctx))
+	})
 }

@@ -371,6 +371,11 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 			return nil, "", s.Wool.Wrapf(err, "cannot create uv cache location")
 		}
 		dockerEnv.WithMount(uvCache, "/uv-cache")
+		gitSources, err := s.LocalDirCreate(ctx, ".cache/container/git-sources/%s", s.UniqueWithWorkspace())
+		if err != nil {
+			return nil, "", s.Wool.Wrapf(err, "cannot create git source mount")
+		}
+		dockerEnv.WithReadOnlyMount(gitSources, runtimeGitMount)
 		dockerEnv.WithEnvironmentVariables(ctx, resources.Env("UV_CACHE_DIR", "/uv-cache"))
 
 		// The venv may link to a uv-managed interpreter. Give those interpreters
@@ -599,12 +604,7 @@ func (s *Runtime) Init(ctx context.Context, req *runtimev1.InitRequest) (*runtim
 
 	if depUpdate {
 		s.Infof("syncing uv environment")
-		proc, err := env.NewProcess("uv", "sync")
-		if err != nil {
-			return s.Base.Runtime.InitErrorf(err, "cannot create uv sync process")
-		}
-		proc.WithDir(s.Service.SourceLocation)
-		if err := proc.Run(ctx); err != nil {
+		if err := s.syncUV(ctx, env, cacheLocation); err != nil {
 			return s.Base.Runtime.InitErrorf(err, "cannot run uv sync")
 		}
 		if err := deps.UpdateCache(ctx); err != nil {
