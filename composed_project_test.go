@@ -86,4 +86,13 @@ func TestContainerEnvironmentCarriesAProjectOutsideTheWorkspace(t *testing.T) {
 	proc.WithDir(source)
 	require.NoError(t, proc.Run(ctx),
 		"the composed project must exist at its own path inside the container")
+
+	// uv sync prepares the managed interpreter directory before resolving the
+	// Python requested by the project's metadata. The runner uses the host's
+	// numeric user, which may have no home directory in the companion image.
+	proc, err = env.NewProcess("sh", "-ec", `dir=$(uv python dir); mkdir -p "$dir"; touch "$dir/write-probe"`)
+	require.NoError(t, err)
+	proc.WithDir(source)
+	require.NoError(t, proc.Run(ctx), "uv's managed Python directory must be writable by the service user")
+	require.FileExists(t, runtime.Local(".cache/container/uv-python/write-probe"))
 }

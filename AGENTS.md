@@ -176,6 +176,9 @@ into `templates/factory/code/pyproject.toml.tmpl` yourself.
   refuses, or whose URL begins an undeclared locked one (insteadOf is a
   prefix match), is not declared; a warning says why. An image whose own git
   config already rewrites a declared URL keeps that rewrite (git prefers it).
+- The container runner uses the host numeric UID. Its venv, uv download cache
+  and managed Python installations live in separate writable mounts so a venv
+  can reuse its interpreter across container restarts.
 - **The runtime image is pinned.** `docker-image` rejects a bare name and
   `:latest`. The default `ghcr.io/codefly-dev/python` companion is built from
   core and pinned by the digest of its multi-platform index — prefer it. Its tag
