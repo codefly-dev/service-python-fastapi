@@ -87,8 +87,6 @@ from google.protobuf.message import DecodeError
 __all__ = ["ConnectFace", "serve", "start"]
 
 PORT_ENV = "CODEFLY_CONNECT_PORT"
-# The port a deployment hands the face (CODEFLY_CONNECT_PORT); ``start`` reads only the variable.
-DEFAULT_PORT = 8081
 DEFAULT_MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 DEFAULT_MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024
