@@ -762,9 +762,13 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 		}
 	}
 
+	// Uvicorn and lifespan listeners share a namespace. A container serves
+	// its mapped ports from inside Docker. A host process serves loopback
+	// only, even when a start override attempts to widen the binding.
+	containerNetwork := resources.NetworkAccessFromRuntimeContext(s.Base.Runtime.RuntimeContext).GetKind() == resources.NetworkAccessContainer
 	inputs := launch.StartInputs(req)
 	fingerprint := launchInputs(inputs, s.port, s.grpcPort, s.connectPort, s.FastAPI.Settings.HotReload) +
-		fmt.Sprintf("\ninit-fixture %q\nserved-app %q", s.initFixture, hop.ServedApp(s.hopStack))
+		fmt.Sprintf("\ninit-fixture %q\nserved-app %q\ncontainer-network %t", s.initFixture, hop.ServedApp(s.hopStack), containerNetwork)
 	if s.builtImage != nil {
 		// A rebuilt image is a different process to run, however unchanged the
 		// request and the ports are.
@@ -820,7 +824,7 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 			return s.Base.Runtime.StartError(err)
 		}
 		var err error
-		proc, err = s.runnerEnvironment.NewProcess("uv", uvicornArgs(hop.ServedApp(s.hopStack), s.port, s.FastAPI.Settings.HotReload)...)
+		proc, err = s.runnerEnvironment.NewProcess("uv", uvicornArgs(hop.ServedApp(s.hopStack), s.port, s.FastAPI.Settings.HotReload, containerNetwork)...)
 		if err != nil {
 			return s.Base.Runtime.StartError(err)
 		}
@@ -836,7 +840,12 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 	if err != nil {
 		return s.Base.Runtime.StartErrorf(err, "getting environment variables")
 	}
-	startEnvs := slices.Clone(requestEnvs)
+	startEnvs := slices.DeleteFunc(slices.Clone(requestEnvs), func(env *resources.EnvironmentVariable) bool {
+		return env.Key == listenHostKey
+	})
+	if !containerNetwork {
+		startEnvs = append(startEnvs, resources.Env(listenHostKey, privateListenHost))
+	}
 	if s.grpcPort != 0 {
 		// The FastAPI lifespan boots the grpc.aio listener on this port
 		// (src/rpc/server.py); in container/k8s the app falls back to the
@@ -1066,6 +1075,12 @@ func (s *Runtime) awaitConnect(ctx context.Context, answers func(context.Context
 	}
 }
 
+const (
+	listenHostKey = "CODEFLY_LISTEN_HOST"
+	// Local binding policy, independent of the endpoint advertised to clients.
+	privateListenHost = "127.0.0.1"
+)
+
 // uvicornArgs renders the `uv run` invocation. --reload is conditional: it
 // makes uvicorn fork a supervisor that re-executes the app on source edits,
 // which is not what a service configured without hot reload asked for.
@@ -1078,10 +1093,10 @@ func (s *Runtime) awaitConnect(ctx context.Context, answers func(context.Context
 // uvicorn, because the app's lifespan is what starts its gRPC server and
 // Connect face, but its HTTP listener is no endpoint: it binds a loopback port
 // the system picks and no one is told.
-func uvicornArgs(app string, port uint16, hotReload bool) []string {
-	host := "0.0.0.0"
-	if port == 0 {
-		host = "127.0.0.1"
+func uvicornArgs(app string, port uint16, hotReload, containerNetwork bool) []string {
+	host := privateListenHost
+	if port != 0 && containerNetwork {
+		host = "0.0.0.0"
 	}
 	args := []string{"run", "uvicorn", app, "--host", host, "--port", fmt.Sprintf("%d", port), "--log-config", uvicornLogConfigFile}
 

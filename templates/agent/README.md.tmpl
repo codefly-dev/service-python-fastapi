@@ -96,6 +96,24 @@ its explicit selection and must be refreshed by its owner. Re-scan the resulting
 service images: a fresh base does not remove vulnerabilities in application
 dependencies or prove acceptance by a deployment's vulnerability and secret policies.
 
+## Listener scope
+
+A native or Nix launch binds Uvicorn to IPv4 loopback. The agent sets
+`CODEFLY_LISTEN_HOST` to the same address for application-owned gRPC and
+Connect listeners. It owns this setting just as it owns `CODEFLY_GRPC_PORT`
+and `CODEFLY_CONNECT_PORT`. Start overrides cannot widen the binding.
+A container still serves its mapped port from inside its own network namespace.
+A service without an HTTP endpoint keeps Uvicorn on an unpublished loopback
+port in either mode.
+
+Existing applications own their startup code. Pass the supplied host to both
+the gRPC server and Connect face. Keep the existing container bind when the
+setting is absent, and reject an explicitly empty value. Older agents also
+omit this setting. Updating a generated Connect file alone cannot restrict
+listeners started by application code. A peer on a Linux Docker bridge cannot
+reach a native loopback-only service through the bridge address. Place the
+provider in the container runtime when that access is needed.
+
 ## What a native run approves
 
 A native `codefly run` delivers your service to the host as the build it is

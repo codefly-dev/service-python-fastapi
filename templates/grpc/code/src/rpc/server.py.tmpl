@@ -206,7 +206,7 @@ def register(server: grpc.aio.Server, health=None) -> None:
 MAX_CONCURRENT_STREAMS = 1000
 
 
-async def serve(port: int, admission: Admission) -> grpc.aio.Server:
+async def serve(port: int, admission: Admission, *, host: str = "[::]") -> grpc.aio.Server:
     """Start a grpc.aio server on ``port`` and return it (already started).
 
     ``admission`` is required and has no default: a server that cannot verify
@@ -221,7 +221,7 @@ async def serve(port: int, admission: Admission) -> grpc.aio.Server:
     # add_insecure_port returns 0 (it does not raise) when the port can't be
     # bound; without this check the server would "start" listening on nothing
     # while FastAPI stays healthy, masking the failure.
-    if server.add_insecure_port(f"[::]:{port}") == 0:
+    if server.add_insecure_port(f"{host}:{port}") == 0:
         raise RuntimeError(f"gRPC server could not bind port {port}")
     await server.start()
     return server

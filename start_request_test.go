@@ -491,17 +491,65 @@ func startStatus(t *testing.T, runtime *Runtime) *runtimev1.StartStatus {
 	return info.GetStartStatus()
 }
 
+// Exercise Start without opening sockets. An override must never widen a
+// native bind. Docker must still serve its published port from the container.
+func TestStartSelectsPrivateListenerHost(t *testing.T) {
+	for _, tc := range []struct {
+		context *basev1.RuntimeContext
+		host    string
+	}{
+		{resources.NewRuntimeContextNative(), "127.0.0.1"},
+		{resources.NewRuntimeContextNix(), "127.0.0.1"},
+		{resources.NewRuntimeContextContainer(), "0.0.0.0"},
+	} {
+		t.Run(tc.context.Kind, func(t *testing.T) {
+			rt, env := startTestRuntime(t)
+			rt.Base.Runtime.RuntimeContext = tc.context
+			rt.port, rt.grpcPort, rt.connectPort = 8080, 9090, 8081
+			req := &runtimev1.StartRequest{}
+			if tc.host == "127.0.0.1" {
+				req.Overrides = map[string]string{"CODEFLY_LISTEN_HOST": "0.0.0.0"}
+			}
+			_, err := rt.Start(t.Context(), req)
+			require.NoError(t, err)
+			proc := uvicornProc(t, env)
+			require.Equal(t, tc.host, proc.args[slices.Index(proc.args, "--host")+1])
+			hosts := processEnv(proc, "CODEFLY_LISTEN_HOST")
+			if tc.host == "127.0.0.1" {
+				require.Equal(t, []string{tc.host}, hosts)
+			} else {
+				require.Empty(t, hosts)
+			}
+		})
+	}
+}
+
+func TestListenerScopeChangeRestartsTheProcess(t *testing.T) {
+	rt, env := startTestRuntime(t)
+	rt.port = 8080
+	rt.Base.Runtime.RuntimeContext = resources.NewRuntimeContextContainer()
+	_, err := rt.Start(t.Context(), &runtimev1.StartRequest{})
+	require.NoError(t, err)
+	rt.Base.Runtime.RuntimeContext = resources.NewRuntimeContextNative()
+	_, err = rt.Start(t.Context(), &runtimev1.StartRequest{})
+	require.NoError(t, err)
+	procs := uvicornProcs(env)
+	require.Len(t, procs, 2)
+	require.True(t, procs[0].isStopped())
+	require.Equal(t, []string{"127.0.0.1"}, processEnv(procs[1], "CODEFLY_LISTEN_HOST"))
+}
+
 // TestUvicornArgsReloadIsConditional pins the command line: --reload makes
 // uvicorn fork a supervisor that re-executes the app on source edits, which a
 // service configured without hot reload never asked for.
 func TestUvicornArgsReloadIsConditional(t *testing.T) {
 	require.Equal(t,
 		[]string{"run", "uvicorn", hop.EntryApp, "--host", "0.0.0.0", "--port", "8080", "--log-config", "uvicorn-log-config.json"},
-		uvicornArgs(hop.EntryApp, 8080, false))
+		uvicornArgs(hop.EntryApp, 8080, false, true))
 	require.Equal(t,
 		[]string{"run", "uvicorn", hop.EntryApp, "--host", "0.0.0.0", "--port", "8080", "--log-config", "uvicorn-log-config.json",
 			"--reload", "--reload-exclude", hop.EntryModule},
-		uvicornArgs(hop.EntryApp, 8080, true))
+		uvicornArgs(hop.EntryApp, 8080, true, true))
 }
 
 // TestStartWithoutHotReloadOmitsReloadFlag is the same guarantee seen from

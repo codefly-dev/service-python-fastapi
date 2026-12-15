@@ -102,7 +102,10 @@ async def _start_grpc():
     port = int(os.environ.get("CODEFLY_GRPC_PORT", "9090"))
     # The server takes the same admission the app does: there is no way to
     # start a listener in this process that admits what the hop did not stamp.
-    _grpc_server = await _grpc_serve(port, hop.ADMISSION)
+    host = os.environ.get("CODEFLY_LISTEN_HOST")
+    if host == "":
+        raise RuntimeError("CODEFLY_LISTEN_HOST is empty")
+    _grpc_server = await _grpc_serve(port, hop.ADMISSION, host=host or "[::]")
     if os.environ.get("CODEFLY_CONNECT_PORT"):
         try:
             # By its full name, so the module that is missing is the one named below.
@@ -114,7 +117,7 @@ async def _start_grpc():
                 "connect-endpoint is on but src/rpc/connect_gen.py is missing: "
                 "run `codefly sync service`"
             ) from missing
-        _connect_face = await connect_gen.start(port)
+        _connect_face = await connect_gen.start(port, host=host or "0.0.0.0")
 
 @app.on_event("shutdown")
 async def _stop_grpc():
