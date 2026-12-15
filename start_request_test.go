@@ -325,6 +325,20 @@ func TestStartWithoutOverridesLeavesEnvironmentUnchanged(t *testing.T) {
 	require.Equal(t, resources.EnvironmentVariableAsStrings(expected), resources.EnvironmentVariableAsStrings(uvicornProcs(env)[0].envs))
 }
 
+// With secondary listeners only the agent-owned host and ports are added.
+func TestStartWithoutOverridesAddsOnlyListenerEnvironment(t *testing.T) {
+	rt, env := startTestRuntime(t)
+	rt.Base.Runtime.RuntimeContext = resources.NewRuntimeContextNative()
+	rt.grpcPort, rt.connectPort = 9090, 8081
+	_, err := rt.Start(t.Context(), &runtimev1.StartRequest{})
+	require.NoError(t, err)
+	expected, err := rt.EnvironmentVariables.All()
+	require.NoError(t, err)
+	want := append(resources.EnvironmentVariableAsStrings(expected),
+		"CODEFLY_LISTEN_HOST=127.0.0.1", "CODEFLY_GRPC_PORT=9090", "CODEFLY_CONNECT_PORT=8081")
+	require.Equal(t, want, resources.EnvironmentVariableAsStrings(uvicornProc(t, env).envs))
+}
+
 // TestStartWithdrawnFixtureReverts proves the fixture is not a latch: dropping
 // it from a later request must stop exporting it, not leave the previous
 // selector in place for fixture-aware app code to branch on.
@@ -491,17 +505,158 @@ func startStatus(t *testing.T, runtime *Runtime) *runtimev1.StartStatus {
 	return info.GetStartStatus()
 }
 
+// Exercise Start without opening sockets. An override must never widen a
+// native bind. Docker must still serve its published port from the container.
+func TestStartSelectsPrivateListenerHost(t *testing.T) {
+	for _, tc := range []struct {
+		context *basev1.RuntimeContext
+		host    string
+	}{
+		{resources.NewRuntimeContextNative(), "127.0.0.1"},
+		{resources.NewRuntimeContextNix(), "127.0.0.1"},
+		{resources.NewRuntimeContextContainer(), "0.0.0.0"},
+	} {
+		t.Run(tc.context.Kind, func(t *testing.T) {
+			rt, env := startTestRuntime(t)
+			rt.Base.Runtime.RuntimeContext = tc.context
+			rt.port, rt.grpcPort, rt.connectPort = 8080, 9090, 8081
+			req := &runtimev1.StartRequest{}
+			if tc.host == "127.0.0.1" {
+				req.Overrides = map[string]string{"CODEFLY_LISTEN_HOST": "0.0.0.0"}
+			}
+			_, err := rt.Start(t.Context(), req)
+			require.NoError(t, err)
+			proc := uvicornProc(t, env)
+			require.Equal(t, tc.host, proc.args[slices.Index(proc.args, "--host")+1])
+			hosts := processEnv(proc, "CODEFLY_LISTEN_HOST")
+			if tc.host == "127.0.0.1" {
+				require.Equal(t, []string{tc.host}, hosts)
+			} else {
+				require.Empty(t, hosts)
+			}
+		})
+	}
+}
+
+// Reinitializing does not replace the cached execution environment. It must
+// not reinterpret a host runner as a container (or the reverse).
+func TestInitRejectsRunnerNetworkChangeUntilStop(t *testing.T) {
+	for _, tc := range []struct {
+		from, to *basev1.RuntimeContext
+		host     string
+	}{
+		{resources.NewRuntimeContextNative(), resources.NewRuntimeContextContainer(), "127.0.0.1"},
+		{resources.NewRuntimeContextNix(), resources.NewRuntimeContextContainer(), "127.0.0.1"},
+		{resources.NewRuntimeContextContainer(), resources.NewRuntimeContextNative(), "0.0.0.0"},
+		{resources.NewRuntimeContextContainer(), resources.NewRuntimeContextNix(), "0.0.0.0"},
+	} {
+		t.Run(tc.from.Kind+"-to-"+tc.to.Kind, func(t *testing.T) {
+			isolateWorkingDir(t)
+			rt, env, req := initStartTestRuntime(t)
+			environment, err := resources.LocalEnvironment().Proto()
+			require.NoError(t, err)
+			rt.Environment = environment
+			rt.Base.Runtime.RuntimeContext = tc.from
+			req.RuntimeContext, req.Fixture = tc.from, "first"
+			mapping := req.ProposedNetworkMappings[0]
+			mapping.Instances = append(mapping.Instances, &basev1.NetworkInstance{
+				Access: resources.NewContainerNetworkAccess(), Hostname: "probe", Port: 9999, Address: "http://probe:9999",
+			})
+			first, err := rt.Init(t.Context(), req)
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.InitStatus_READY, first.GetStatus().GetState(), first.GetStatus().GetMessage())
+			before := len(env.started())
+			req.RuntimeContext, req.Fixture = tc.to, "refused"
+			second, err := rt.Init(t.Context(), req)
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.InitStatus_ERROR, second.GetStatus().GetState())
+			require.Contains(t, second.GetStatus().GetMessage(), "Stop")
+			require.Len(t, env.started(), before)
+			require.Equal(t, tc.from.Kind, rt.Base.Runtime.RuntimeContext.Kind)
+			dep := dependencyMapping()
+			dep.Instances = append(dep.Instances, &basev1.NetworkInstance{
+				Access: resources.NewContainerNetworkAccess(), Hostname: "store", Port: 9876, Address: "http://store:9876",
+			})
+			key := resources.EndpointAsEnvironmentVariableKey(resources.EndpointInformationFromProto(dep.Endpoint))
+			beforeAddr, afterAddr := dep.Instances[0].Address, dep.Instances[1].Address
+			if tc.from.Kind == resources.NewRuntimeContextContainer().Kind {
+				beforeAddr, afterAddr = afterAddr, beforeAddr
+			}
+			start := &runtimev1.StartRequest{
+				DependenciesNetworkMappings: []*basev1.NetworkMapping{dep},
+				Overrides:                   map[string]string{"LOG_LEVEL": "debug"},
+			}
+			started, err := rt.Start(t.Context(), start)
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.StartStatus_STARTED, started.GetStatus().GetState(), started.GetStatus().GetMessage())
+			proc := uvicornProc(t, env)
+			require.Equal(t, tc.host, proc.args[slices.Index(proc.args, "--host")+1])
+			require.Equal(t, []string{"first"}, processEnv(proc, resources.FixturePrefix))
+			require.Equal(t, []string{beforeAddr}, processEnv(proc, key))
+			_, err = rt.Stop(t.Context(), &runtimev1.StopRequest{})
+			require.NoError(t, err)
+			require.Nil(t, rt.runnerEnvironment)
+			require.NoError(t, rt.SetRuntimeContext(t.Context(), tc.to))
+			require.Equal(t, tc.to.Kind, rt.Base.Runtime.RuntimeContext.Kind)
+
+			// The same mappings now select the other network instance.
+			replacement := &fakeRunnerEnvironment{}
+			rt.runnerEnvironment, rt.cacheLocation = replacement, t.TempDir()
+			req.Fixture = "replacement"
+			again, err := rt.Init(t.Context(), req)
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.InitStatus_READY, again.GetStatus().GetState(), again.GetStatus().GetMessage())
+			restarted, err := rt.Start(t.Context(), start)
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.StartStatus_STARTED, restarted.GetStatus().GetState(), restarted.GetStatus().GetMessage())
+			next := uvicornProc(t, replacement)
+			require.Equal(t, []string{afterAddr}, processEnv(next, key))
+			require.Equal(t, []string{"replacement"}, processEnv(next, resources.FixturePrefix))
+			require.Equal(t, 1, rt.appliedOverrides["LOG_LEVEL"])
+		})
+	}
+}
+
+// A built-image run can cache a host toolchain even though its service
+// context says container. A source launch may never inherit that toolchain.
+func TestInitRejectsReusingImageToolchainForSource(t *testing.T) {
+	isolateWorkingDir(t)
+	rt, req := initTestRuntime(t)
+	req.RuntimeContext = resources.NewRuntimeContextContainer()
+	req.RuntimeImage, req.Fixture = suppliedImage, "image"
+	m := req.ProposedNetworkMappings[0]
+	m.Instances = append(m.Instances, &basev1.NetworkInstance{
+		Access: resources.NewContainerNetworkAccess(), Hostname: "probe", Port: 9999, Address: "http://probe:9999",
+	})
+	environment, err := resources.LocalEnvironment().Proto()
+	require.NoError(t, err)
+	rt.Environment = environment
+	first, err := rt.Init(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, runtimev1.InitStatus_READY, first.GetStatus().GetState(), first.GetStatus().GetMessage())
+	tooling := &fakeRunnerEnvironment{}
+	rt.runnerEnvironment, rt.cacheLocation = tooling, t.TempDir()
+	req.RuntimeImage, req.Fixture = "", "source"
+	second, err := rt.Init(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, runtimev1.InitStatus_ERROR, second.GetStatus().GetState())
+	require.Contains(t, second.GetStatus().GetMessage(), "Stop")
+	require.Empty(t, tooling.started())
+	require.Equal(t, "image", rt.initFixture)
+	require.Equal(t, suppliedImage, rt.builtImage.FullName())
+}
+
 // TestUvicornArgsReloadIsConditional pins the command line: --reload makes
 // uvicorn fork a supervisor that re-executes the app on source edits, which a
 // service configured without hot reload never asked for.
 func TestUvicornArgsReloadIsConditional(t *testing.T) {
 	require.Equal(t,
 		[]string{"run", "uvicorn", hop.EntryApp, "--host", "0.0.0.0", "--port", "8080", "--log-config", "uvicorn-log-config.json"},
-		uvicornArgs(hop.EntryApp, 8080, false))
+		uvicornArgs(hop.EntryApp, 8080, false, true))
 	require.Equal(t,
 		[]string{"run", "uvicorn", hop.EntryApp, "--host", "0.0.0.0", "--port", "8080", "--log-config", "uvicorn-log-config.json",
 			"--reload", "--reload-exclude", hop.EntryModule},
-		uvicornArgs(hop.EntryApp, 8080, true))
+		uvicornArgs(hop.EntryApp, 8080, true, true))
 }
 
 // TestStartWithoutHotReloadOmitsReloadFlag is the same guarantee seen from

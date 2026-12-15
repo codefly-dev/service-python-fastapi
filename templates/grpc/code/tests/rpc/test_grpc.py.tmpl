@@ -14,15 +14,24 @@ ECHO = "/api.EchoService/Echo"
 
 def _free_port() -> int:
     sock = socket.socket()
-    sock.bind(("", 0))
+    sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     sock.close()
     return port
 
 
+@pytest.mark.parametrize("host", ["", "0.0.0.0", "::", "192.0.2.1", "localhost"])
+async def test_startup_rejects_invalid_listener_host(monkeypatch, host):
+    from src import main
+
+    monkeypatch.setenv("CODEFLY_LISTEN_HOST", host)
+    with pytest.raises(ValueError, match="CODEFLY_LISTEN_HOST"):
+        await main._start_grpc()
+
+
 async def test_echo_roundtrip(admission, stamp):
     port = _free_port()
-    grpc_server = await server.serve(port, admission)
+    grpc_server = await server.serve(port, admission, host="127.0.0.1")
     try:
         async with grpc.aio.insecure_channel(f"localhost:{port}") as channel:
             stub = server.pb2_grpc.EchoServiceStub(channel)
@@ -37,7 +46,7 @@ async def test_echo_roundtrip(admission, stamp):
 
 async def test_echo_without_an_admission_is_refused(admission):
     port = _free_port()
-    grpc_server = await server.serve(port, admission)
+    grpc_server = await server.serve(port, admission, host="127.0.0.1")
     try:
         async with grpc.aio.insecure_channel(f"localhost:{port}") as channel:
             stub = server.pb2_grpc.EchoServiceStub(channel)
@@ -51,7 +60,7 @@ async def test_echo_without_an_admission_is_refused(admission):
 
 async def test_an_admission_signed_for_another_procedure_is_refused(admission, stamp):
     port = _free_port()
-    grpc_server = await server.serve(port, admission)
+    grpc_server = await server.serve(port, admission, host="127.0.0.1")
     try:
         async with grpc.aio.insecure_channel(f"localhost:{port}") as channel:
             stub = server.pb2_grpc.EchoServiceStub(channel)
@@ -69,7 +78,7 @@ async def test_an_admission_signed_for_another_procedure_is_refused(admission, s
 async def test_health_serving(admission):
     # The health service answers unauthenticated: a probe is not a caller.
     port = _free_port()
-    grpc_server = await server.serve(port, admission)
+    grpc_server = await server.serve(port, admission, host="127.0.0.1")
     try:
         async with grpc.aio.insecure_channel(f"localhost:{port}") as channel:
             health = health_pb2_grpc.HealthStub(channel)
@@ -95,7 +104,7 @@ async def test_a_procedure_this_server_does_not_serve_is_not_disclosed(admission
     # caller that sends nothing hanging for the life of the connection —
     # unstamped, with no status. The synthesized handler is stream_stream.
     port = _free_port()
-    grpc_server = await server.serve(port, admission)
+    grpc_server = await server.serve(port, admission, host="127.0.0.1")
     unknown = "/api.EchoService/NotAProcedure"
     try:
         async with grpc.aio.insecure_channel(f"localhost:{port}") as channel:

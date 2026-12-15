@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -293,6 +294,9 @@ func TestInitAfterStopBuildsAFreshEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, first)
 
+	dep := dependencyMapping()
+	require.NoError(t, runtime.EnvironmentVariables.ResetDependencyEndpoints(ctx, []*basev1.NetworkMapping{dep}, resources.NewNativeNetworkAccess()))
+
 	resp, err := runtime.Stop(ctx, &runtimev1.StopRequest{})
 	require.NoError(t, err)
 	require.Equal(t, runtimev1.StopStatus_SUCCESS, resp.GetStatus().GetState(), resp.GetStatus().GetMessage())
@@ -301,4 +305,41 @@ func TestInitAfterStopBuildsAFreshEnvironment(t *testing.T) {
 	second, _, err := runtime.runnerEnv(ctx)
 	require.NoError(t, err)
 	require.False(t, second == first, "Stop shut the environment down; Init must not be handed the corpse")
+	key := resources.EndpointAsEnvironmentVariableKey(resources.EndpointInformationFromProto(dep.Endpoint))
+	inherited, err := runtime.EnvironmentVariables.All()
+	require.NoError(t, err)
+	for _, variable := range inherited {
+		require.NotEqual(t, key, variable.Key, "a fresh runner must not inherit the previous Start's dependency")
+	}
+}
+
+// Start can filter its own process variables and still leak a reserved key
+// through the next runner's inherited environment. Exercise both layers.
+func TestReplacementRunnerHasNoStaleListenHost(t *testing.T) {
+	isolateWorkingDir(t)
+	t.Setenv(listenHostKey, "") // Restore the original value, if any, at cleanup.
+	require.NoError(t, os.Unsetenv(listenHostKey))
+	rt, _ := initTestRuntime(t)
+	ctx := t.Context()
+	env := &fakeRunnerEnvironment{}
+	rt.runnerEnvironment = env
+	rt.grpcPort = 9090
+	started, err := rt.Start(ctx, &runtimev1.StartRequest{
+		Overrides: map[string]string{listenHostKey: "invalid-previous-override"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, runtimev1.StartStatus_STARTED, started.GetStatus().GetState(), started.GetStatus().GetMessage())
+	require.Equal(t, []string{privateListenHost}, processEnv(uvicornProc(t, env), listenHostKey))
+	_, err = rt.Stop(ctx, &runtimev1.StopRequest{})
+	require.NoError(t, err)
+
+	replacement, _, err := rt.runnerEnv(ctx)
+	require.NoError(t, err)
+	defer rt.Stop(ctx, &runtimev1.StopRequest{})
+	proc, err := replacement.NewProcess("python3", "-c", "import os; print('CODEFLY_LISTEN_HOST' in os.environ)")
+	require.NoError(t, err)
+	var output bytes.Buffer
+	proc.WithOutput(&output)
+	require.NoError(t, proc.Run(ctx))
+	require.Equal(t, "False\n", output.String())
 }

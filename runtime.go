@@ -441,11 +441,17 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 		env = localEnv
 	}
 
+	// A replacement runner inherits All() before Start supplies its mappings.
+	// Keep the previous process's dependency addresses out of that snapshot.
+	access := resources.NetworkAccessFromRuntimeContext(s.Base.Runtime.RuntimeContext)
+	if err := s.EnvironmentVariables.ResetDependencyEndpoints(ctx, nil, access); err != nil {
+		return nil, "", s.Wool.Wrapf(err, "cannot clear dependency endpoints")
+	}
 	allEnvs, err := s.EnvironmentVariables.All()
 	if err != nil {
 		return nil, "", s.Wool.Wrapf(err, "cannot get environment variables")
 	}
-	env.WithEnvironmentVariables(ctx, allEnvs...)
+	env.WithEnvironmentVariables(ctx, withoutListenHost(allEnvs)...)
 	env.WithEnvironmentVariables(ctx, resources.Env("PYTHONUNBUFFERED", 1))
 
 	s.runnerMu.Lock()
@@ -486,13 +492,22 @@ func (s *Runtime) runnerEnv(ctx context.Context) (runners.RunnerEnvironment, str
 	return s.CreateRunnerEnvironment(ctx)
 }
 
-// SetRuntimeContext publishes the runtime context under runnerMu. Init calls
-// it while Destroy reads the same field through IsContainerRuntime and Start
-// reads it through applyStartInputs, both holding the lock.
+// SetRuntimeContext publishes the resolved backend under runnerMu, the same
+// lock held by Start and Destroy while they read it.
 func (s *Runtime) SetRuntimeContext(_ context.Context, runtimeContext *basev1.RuntimeContext) error {
 	s.runnerMu.Lock()
 	defer s.runnerMu.Unlock()
-	s.Base.Runtime.RuntimeContext = pythonhelpers.SetPythonRuntimeContext(runtimeContext)
+	return s.setRuntimeContextLocked(pythonhelpers.SetPythonRuntimeContext(runtimeContext))
+}
+
+func (s *Runtime) setRuntimeContextLocked(next *basev1.RuntimeContext) error {
+	// runnerEnv reuses its backend until Stop. A new context cannot turn a
+	// host process into a container or change its network namespace.
+	current := s.Base.Runtime.RuntimeContext.GetKind()
+	if (s.runnerEnvironment != nil || s.runner != nil) && current != next.Kind {
+		return fmt.Errorf("cannot change runner from %s to %s while initialized: call Stop before Init", current, next.Kind)
+	}
+	s.Base.Runtime.RuntimeContext = next
 	return nil
 }
 
@@ -505,18 +520,6 @@ func (s *Runtime) Init(ctx context.Context, req *runtimev1.InitRequest) (*runtim
 	s.initMu.Lock()
 	defer s.initMu.Unlock()
 
-	// Init opens a new lifecycle, so a runtime torn down earlier accepts work
-	// again — otherwise Init would succeed and every later Start refuse.
-	s.runnerMu.Lock()
-	s.destroyed = false
-	s.initFixture = req.GetFixture()
-	s.EnvironmentVariables.ResetFixture(s.initFixture)
-	s.runnerMu.Unlock()
-
-	if err := s.SetRuntimeContext(ctx, req.RuntimeContext); err != nil {
-		return s.Base.Runtime.InitError(err)
-	}
-
 	// The image this run starts the service from. The manifest's choice wins
 	// over the one the run built, and is validated whatever the context: a
 	// valid supplied image must not hide a manifest pinned to `latest`, nor a
@@ -526,15 +529,33 @@ func (s *Runtime) Init(ctx context.Context, req *runtimev1.InitRequest) (*runtim
 	if err != nil {
 		return s.Base.Runtime.InitErrorf(err, "cannot select the image to run")
 	}
+	next := pythonhelpers.SetPythonRuntimeContext(req.RuntimeContext)
 	var builtImage *resources.DockerImage
-	if selected != nil && s.Base.Runtime.IsContainerRuntime() {
+	if next.Kind == resources.RuntimeContextContainer {
 		builtImage = selected
-		s.Wool.Forwardf("this run starts the image %s", builtImage.FullName())
 	}
+
+	// An image's tooling runner can be native even when the service runs
+	// in Docker. It must never become the service runner. Reject changes
+	// before replacing any state that Start can still use after a refusal.
 	s.runnerMu.Lock()
+	if (s.runnerEnvironment != nil || s.runner != nil) && (s.builtImage != nil) != (builtImage != nil) {
+		s.runnerMu.Unlock()
+		return s.Base.Runtime.InitError(errors.New("cannot switch between image and source while initialized: call Stop before Init"))
+	}
+	if err := s.setRuntimeContextLocked(next); err != nil {
+		s.runnerMu.Unlock()
+		return s.Base.Runtime.InitError(err)
+	}
+	s.destroyed = false
+	s.initFixture = req.GetFixture()
+	s.EnvironmentVariables.ResetFixture(s.initFixture)
 	s.builtImage, s.builtImageLocal = builtImage, builtImage != nil && !fromManifest
 	s.runnerMu.Unlock()
 
+	if builtImage != nil {
+		s.Wool.Forwardf("this run starts the image %s", builtImage.FullName())
+	}
 	s.Wool.Forwardf("starting execution environment in %s mode", s.Base.Runtime.RuntimeContext.Kind)
 
 	s.EnvironmentVariables.SetRuntimeContext(s.Base.Runtime.RuntimeContext)
@@ -762,6 +783,10 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 		}
 	}
 
+	// Uvicorn and lifespan listeners share a namespace. A container serves
+	// its mapped ports from inside Docker. A host process serves loopback
+	// only, even when a start override attempts to widen the binding.
+	containerNetwork := resources.NetworkAccessFromRuntimeContext(s.Base.Runtime.RuntimeContext).GetKind() == resources.NetworkAccessContainer
 	inputs := launch.StartInputs(req)
 	fingerprint := launchInputs(inputs, s.port, s.grpcPort, s.connectPort, s.FastAPI.Settings.HotReload) +
 		fmt.Sprintf("\ninit-fixture %q\nserved-app %q", s.initFixture, hop.ServedApp(s.hopStack))
@@ -820,23 +845,28 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 			return s.Base.Runtime.StartError(err)
 		}
 		var err error
-		proc, err = s.runnerEnvironment.NewProcess("uv", uvicornArgs(hop.ServedApp(s.hopStack), s.port, s.FastAPI.Settings.HotReload)...)
+		proc, err = s.runnerEnvironment.NewProcess("uv", uvicornArgs(hop.ServedApp(s.hopStack), s.port, s.FastAPI.Settings.HotReload, containerNetwork)...)
 		if err != nil {
 			return s.Base.Runtime.StartError(err)
 		}
 	}
 
 	if inputs != s.startInputs {
-		if err := s.applyStartInputs(ctx, req); err != nil {
-			return s.Base.Runtime.StartErrorf(err, "applying start request")
-		}
+		s.applyStartOverrides(req)
 	}
+	if err := s.selectStartDependencies(ctx, req); err != nil {
+		return s.Base.Runtime.StartErrorf(err, "applying start request")
+	}
+	s.EnvironmentVariables.SetRunning()
 
 	requestEnvs, err := s.processEnvironment(req)
 	if err != nil {
 		return s.Base.Runtime.StartErrorf(err, "getting environment variables")
 	}
-	startEnvs := slices.Clone(requestEnvs)
+	startEnvs := withoutListenHost(requestEnvs)
+	if !containerNetwork && (s.grpcPort != 0 || s.connectPort != 0) {
+		startEnvs = append(startEnvs, resources.Env(listenHostKey, privateListenHost))
+	}
 	if s.grpcPort != 0 {
 		// The FastAPI lifespan boots the grpc.aio listener on this port
 		// (src/rpc/server.py); in container/k8s the app falls back to the
@@ -1066,6 +1096,20 @@ func (s *Runtime) awaitConnect(ctx context.Context, answers func(context.Context
 	}
 }
 
+const (
+	listenHostKey = "CODEFLY_LISTEN_HOST"
+	// Local binding policy, independent of the endpoint advertised to clients.
+	privateListenHost = "127.0.0.1"
+)
+
+// The agent owns this setting. Both the runner's inherited environment and
+// the service process can carry overrides from a previous Start.
+func withoutListenHost(envs []*resources.EnvironmentVariable) []*resources.EnvironmentVariable {
+	return slices.DeleteFunc(slices.Clone(envs), func(env *resources.EnvironmentVariable) bool {
+		return env.Key == listenHostKey
+	})
+}
+
 // uvicornArgs renders the `uv run` invocation. --reload is conditional: it
 // makes uvicorn fork a supervisor that re-executes the app on source edits,
 // which is not what a service configured without hot reload asked for.
@@ -1078,10 +1122,10 @@ func (s *Runtime) awaitConnect(ctx context.Context, answers func(context.Context
 // uvicorn, because the app's lifespan is what starts its gRPC server and
 // Connect face, but its HTTP listener is no endpoint: it binds a loopback port
 // the system picks and no one is told.
-func uvicornArgs(app string, port uint16, hotReload bool) []string {
-	host := "0.0.0.0"
-	if port == 0 {
-		host = "127.0.0.1"
+func uvicornArgs(app string, port uint16, hotReload, containerNetwork bool) []string {
+	host := privateListenHost
+	if port != 0 && containerNetwork {
+		host = "0.0.0.0"
 	}
 	args := []string{"run", "uvicorn", app, "--host", host, "--port", fmt.Sprintf("%d", port), "--log-config", uvicornLogConfigFile}
 
@@ -1244,18 +1288,13 @@ func (s *Runtime) reportRunnerExit(handle *runnerHandle, err error) {
 // process launched under different values is not serving what the caller asked
 // for even when the StartRequest is byte-identical.
 //
-// It is deliberately separate from startInputs: that one gates applyStartInputs,
-// which must fire only when the request itself changed, because the environment
-// manager appends overrides and endpoints without ever removing any.
+// startInputs separately guards the append-only override manager.
 func launchInputs(requestInputs string, port uint16, grpcPort uint16, connectPort uint16, hotReload bool) string {
 	return fmt.Sprintf("%s\nport %d\ngrpc-port %d\nconnect-port %d\nhot-reload %t", requestInputs, port, grpcPort, connectPort, hotReload)
 }
 
-// applyStartInputs folds the StartRequest into the environment manager. Callers
-// must only invoke it when the inputs actually changed: the manager appends
-// overrides and endpoints without ever removing any, so re-folding an unchanged
-// request would grow those slices on every restart.
-func (s *Runtime) applyStartInputs(ctx context.Context, req *runtimev1.StartRequest) error {
+// Only fold overrides when the request changes. The manager appends them.
+func (s *Runtime) applyStartOverrides(req *runtimev1.StartRequest) {
 	overrides := req.GetOverrides()
 	s.EnvironmentVariables.AddOverrides(overrides)
 	if s.appliedOverrides == nil {
@@ -1264,7 +1303,11 @@ func (s *Runtime) applyStartInputs(ctx context.Context, req *runtimev1.StartRequ
 	for key := range overrides {
 		s.appliedOverrides[key]++
 	}
+}
 
+// Even a byte-identical StartRequest can select different addresses after
+// Stop and Init change the runner's network. Resolve on every actual launch.
+func (s *Runtime) selectStartDependencies(ctx context.Context, req *runtimev1.StartRequest) error {
 	networkAccess := resources.NetworkAccessFromRuntimeContext(s.Base.Runtime.RuntimeContext)
 	if unresolved := launch.UnresolvedDependencies(req.GetDependenciesNetworkMappings(), networkAccess); len(unresolved) > 0 {
 		// AddEndpoints drops these silently, which surfaces much later as a
@@ -1279,7 +1322,6 @@ func (s *Runtime) applyStartInputs(ctx context.Context, req *runtimev1.StartRequ
 		return s.Wool.Wrapf(err, "cannot add dependency endpoints")
 	}
 
-	s.EnvironmentVariables.SetRunning()
 	return nil
 }
 
