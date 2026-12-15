@@ -843,7 +843,7 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 	startEnvs := slices.DeleteFunc(slices.Clone(requestEnvs), func(env *resources.EnvironmentVariable) bool {
 		return env.Key == listenHostKey
 	})
-	if !containerNetwork {
+	if !containerNetwork && (s.grpcPort != 0 || s.connectPort != 0) {
 		startEnvs = append(startEnvs, resources.Env(listenHostKey, privateListenHost))
 	}
 	if s.grpcPort != 0 {

@@ -325,6 +325,20 @@ func TestStartWithoutOverridesLeavesEnvironmentUnchanged(t *testing.T) {
 	require.Equal(t, resources.EnvironmentVariableAsStrings(expected), resources.EnvironmentVariableAsStrings(uvicornProcs(env)[0].envs))
 }
 
+// With secondary listeners only the agent-owned host and ports are added.
+func TestStartWithoutOverridesAddsOnlyListenerEnvironment(t *testing.T) {
+	rt, env := startTestRuntime(t)
+	rt.Base.Runtime.RuntimeContext = resources.NewRuntimeContextNative()
+	rt.grpcPort, rt.connectPort = 9090, 8081
+	_, err := rt.Start(t.Context(), &runtimev1.StartRequest{})
+	require.NoError(t, err)
+	expected, err := rt.EnvironmentVariables.All()
+	require.NoError(t, err)
+	want := append(resources.EnvironmentVariableAsStrings(expected),
+		"CODEFLY_LISTEN_HOST=127.0.0.1", "CODEFLY_GRPC_PORT=9090", "CODEFLY_CONNECT_PORT=8081")
+	require.Equal(t, want, resources.EnvironmentVariableAsStrings(uvicornProc(t, env).envs))
+}
+
 // TestStartWithdrawnFixtureReverts proves the fixture is not a latch: dropping
 // it from a later request must stop exporting it, not leave the previous
 // selector in place for fixture-aware app code to branch on.
@@ -526,7 +540,7 @@ func TestStartSelectsPrivateListenerHost(t *testing.T) {
 
 func TestListenerScopeChangeRestartsTheProcess(t *testing.T) {
 	rt, env := startTestRuntime(t)
-	rt.port = 8080
+	rt.port, rt.grpcPort = 8080, 9090
 	rt.Base.Runtime.RuntimeContext = resources.NewRuntimeContextContainer()
 	_, err := rt.Start(t.Context(), &runtimev1.StartRequest{})
 	require.NoError(t, err)

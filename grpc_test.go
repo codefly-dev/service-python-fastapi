@@ -145,7 +145,7 @@ func TestCreateWithGRPCServer(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(main), `host = os.environ.get("CODEFLY_LISTEN_HOST")`)
 	require.Contains(t, string(main), `_grpc_serve(port, hop.ADMISSION, host=host or "[::]")`)
-	require.Contains(t, string(main), `connect_gen.start(port, host=host or "0.0.0.0")`)
+	require.Contains(t, string(main), `port, host=host or "0.0.0.0", grpc_host=host or "127.0.0.1"`)
 	server, err := os.ReadFile(filepath.Join(root, "code/src/rpc/server.py"))
 	require.NoError(t, err)
 	require.Contains(t, string(server), `server.add_insecure_port(f"{host}:{port}")`)

@@ -20,6 +20,15 @@ def _free_port() -> int:
     return port
 
 
+@pytest.mark.parametrize("host", ["", "0.0.0.0", "::", "192.0.2.1", "localhost"])
+async def test_startup_rejects_invalid_listener_host(monkeypatch, host):
+    from src import main
+
+    monkeypatch.setenv("CODEFLY_LISTEN_HOST", host)
+    with pytest.raises(ValueError, match="CODEFLY_LISTEN_HOST"):
+        await main._start_grpc()
+
+
 async def test_echo_roundtrip(admission, stamp):
     port = _free_port()
     grpc_server = await server.serve(port, admission, host="127.0.0.1")
