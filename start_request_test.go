@@ -894,3 +894,30 @@ func TestStartRefusesAnAbandonedRequest(t *testing.T) {
 	require.Empty(t, env.started(), "no process may be launched for an abandoned request")
 	require.Nil(t, currentRunner(runtime))
 }
+
+// A dependency a later Start withdraws, or delivers only for another backend,
+// is not exported to the process that Start launches. The environment manager
+// used to append each Start's dependency endpoints and never forget one, so
+// the restarted service kept calling an address it no longer had.
+func TestStartDropsAWithdrawnDependency(t *testing.T) {
+	ctx := context.Background()
+	runtime, env := startTestRuntime(t)
+	dependency := dependencyMapping()
+	dependencyKey := resources.EndpointAsEnvironmentVariableKey(resources.EndpointInformationFromProto(dependency.Endpoint))
+	start := func(mappings ...*basev1.NetworkMapping) *fakeProc {
+		t.Helper()
+		resp, err := runtime.Start(ctx, &runtimev1.StartRequest{DependenciesNetworkMappings: mappings})
+		require.NoError(t, err)
+		require.Equal(t, runtimev1.StartStatus_STARTED, resp.GetStatus().GetState(), resp.GetStatus().GetMessage())
+		procs := uvicornProcs(env)
+		return procs[len(procs)-1]
+	}
+
+	require.NotEmpty(t, processEnv(start(dependency), dependencyKey))
+	require.Empty(t, processEnv(start(), dependencyKey), "a withdrawn dependency is still exported")
+
+	require.NotEmpty(t, processEnv(start(dependency), dependencyKey))
+	elsewhere := dependencyMapping()
+	elsewhere.Instances[0].Access = resources.NewContainerNetworkAccess()
+	require.Empty(t, processEnv(start(elsewhere), dependencyKey), "a dependency this runtime cannot reach is still exported")
+}
