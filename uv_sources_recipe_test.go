@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/codefly-dev/core/agents/services"
 	builderv1 "github.com/codefly-dev/core/generated/go/codefly/services/builder/v1"
-	"github.com/stretchr/testify/require"
+	"github.com/codefly-dev/service-python/pkg/uvproject"
 )
 
 // writeFile writes content at path, creating parents.
@@ -257,7 +259,7 @@ func evalSymlinks(t *testing.T, path string) string {
 
 func repositoryOf(t *testing.T, path string) string {
 	t.Helper()
-	root, err := repositoryRoot(evalSymlinks(t, path))
+	root, err := uvproject.RepositoryRoot(evalSymlinks(t, path))
 	require.NoError(t, err)
 	return root
 }

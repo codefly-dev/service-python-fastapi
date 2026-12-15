@@ -10,12 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	basev1 "github.com/codefly-dev/core/generated/go/codefly/base/v1"
 	runtimev1 "github.com/codefly-dev/core/generated/go/codefly/services/runtime/v1"
 	"github.com/codefly-dev/core/resources"
 	runners "github.com/codefly-dev/core/runners/base"
 	"github.com/codefly-dev/core/standards"
-	"github.com/stretchr/testify/require"
+	"github.com/codefly-dev/service-python/pkg/hop"
 )
 
 // fakeProc records what Start hands to the service process, standing in for
@@ -508,12 +510,12 @@ func startStatus(t *testing.T, runtime *Runtime) *runtimev1.StartStatus {
 // service configured without hot reload never asked for.
 func TestUvicornArgsReloadIsConditional(t *testing.T) {
 	require.Equal(t,
-		[]string{"run", "uvicorn", hopEntryApp, "--host", "0.0.0.0", "--port", "8080", "--log-config", "uvicorn-log-config.json"},
-		uvicornArgs(hopEntryApp, 8080, false))
+		[]string{"run", "uvicorn", hop.EntryApp, "--host", "0.0.0.0", "--port", "8080", "--log-config", "uvicorn-log-config.json"},
+		uvicornArgs(hop.EntryApp, 8080, false))
 	require.Equal(t,
-		[]string{"run", "uvicorn", hopEntryApp, "--host", "0.0.0.0", "--port", "8080", "--log-config", "uvicorn-log-config.json",
-			"--reload", "--reload-exclude", hopEntryModule},
-		uvicornArgs(hopEntryApp, 8080, true))
+		[]string{"run", "uvicorn", hop.EntryApp, "--host", "0.0.0.0", "--port", "8080", "--log-config", "uvicorn-log-config.json",
+			"--reload", "--reload-exclude", hop.EntryModule},
+		uvicornArgs(hop.EntryApp, 8080, true))
 }
 
 // TestStartWithoutHotReloadOmitsReloadFlag is the same guarantee seen from

@@ -102,8 +102,9 @@ red is the correct outcome and the skip would buy a false green.
 `TestPythonFastAPILifecycle_Matrix/nix` still skips in the default suite. The
 binding run is the `nix` job, which installs nix and builds the `requirenix`
 tag: `TestNixBackendToolchain` provisions the embedded flake through
-`ensureNixFlake` and passes `Only("nix")`, which turns a host without nix into
-a failure. Changing `nixflake.go` or `nix/flake.nix` means running
+`nixflake.Ensure` (service-python) and passes `Only("nix")`, which turns a host
+without nix into a failure. Bumping service-python past a change to its
+`pkg/nixflake` means running
 
 ```bash
 go test -tags requirenix -run TestNixBackendToolchain ./...
@@ -128,10 +129,9 @@ anything from it.
 | `main.go` | settings, agent advertisement, composition of the generic Python layer |
 | `runtime.go` | Init/Start/Stop/Destroy, uvicorn supervision, hot reload, the lock order |
 | `builder.go` | `Create` scaffolding, OpenAPI endpoint loading, Docker + kustomize recipes |
-| `uvsources.go` | the assembled build context: `[tool.uv.sources]` paths leaving the project |
-| `uvgitsources.go` | the git commits `uv.lock` pins, declared for the caller to mirror into the build |
+| `hop.go` | this agent's hop entry (uvicorn) and its migration window (`hopPolicy`) |
 | `startedartifact.go` | what a native start ran, reported before *every* `StartResponse` (`runtime-started-artifact/v1`) |
-| `probes.go`, `probe.py` | endpoint health translated to Kubernetes probes / a local probe |
+| service-python `pkg/*` | shared with every uv-project ASGI agent: `uvproject` (build context, uv workspace, locked git sources, `uv sync`), `hop` (entry + stack gate), `probes` (+ `probe.py`), `nixflake`, `startedartifact`. A defect there is fixed there |
 | `templates/` | **what ships** — embedded via `go:embed`, rendered on `Create`; `templates/AGENTS.md` |
 | `base/` | a checked-in sample service, embedded nowhere |
 
@@ -152,9 +152,9 @@ into `templates/factory/code/pyproject.toml.tmpl` yourself.
   service generates it at runtime from its own `src/openapi.py` — so absent is
   a normal state there, not an error to code around.
 - **Every listener the scaffold emits is wrapped by an entry this agent writes**
-  (`hopentry.go`), not by a line in the service's source, and
-  `Init`/`Start`/`Build`/`Deploy` refuse a service carrying no verifier at all
-  (`hopstack.go`). What the wrap *is* still lives in the author's tree, so that
+  (`hop.go`, service-python `pkg/hop`), not by a line in the service's source,
+  and `Init`/`Start`/`Build`/`Deploy` refuse a service carrying no verifier at
+  all (`hopPolicy`). What the wrap *is* still lives in the author's tree, so that
   is not yet enforcement: `templates/AGENTS.md` states exactly what holds and
   what does not, `docs/hop-migration.md` what an existing service does.
 - **Readiness is the endpoint's declared health check, never an open port.**

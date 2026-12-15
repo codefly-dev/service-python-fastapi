@@ -58,7 +58,7 @@ WORKDIR /app/code
 # writes it. The builder writes both into the project before the build.
 COPY --chown=appuser code/uvicorn-log-config.json code/codefly_uvicorn_logging.py ./
 
-# The ASGI entry this agent owns (hopentry.go): it wraps the application in the
+# The ASGI entry this agent owns (hop.go): it wraps the application in the
 # authority's admission, so the image serves what a native start serves and the
 # wrap is not something the application's own source can remove.
 COPY --chown=appuser code/codefly_hop_entry.py ./

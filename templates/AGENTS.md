@@ -17,7 +17,7 @@ nobody.
 Two files a generated service holds are in neither tree, because a rendered
 template becomes the author's file and these two stay the agent's: the Connect
 face (`connect/connect_gen.py`, written by `Sync`) and the ASGI entry
-(`hopentry.go`, written on create, sync, update, start and image build).
+(`hop.go` (service-python `pkg/hop`), written on create, sync, update, start and image build).
 
 ## Every listener the scaffold emits verifies the hop's admission
 
@@ -41,7 +41,7 @@ both listeners:
 ### Where the wrap is applied is the agent's. What the wrap IS is not, yet.
 
 **Read this before citing the rule as settled.** `src/main.py` installs nothing:
-`codefly_hop_entry.py` (`hopentry.go`) is what uvicorn and the image's `CMD`
+`codefly_hop_entry.py` (`hop.go` (service-python `pkg/hop`)) is what uvicorn and the image's `CMD`
 serve, it imports `src.main:app`, wraps it in `HopAdmission`, and is rewritten
 whole on every create, sync, update, start and image build. So the edit that
 used to remove the admission — deleting a line from `src/main.py` — no longer
@@ -56,7 +56,7 @@ the two bypasses reproduced against the first version of it — rebinding
 `hop.OPEN_PATHS` or `hop.PREFLIGHT_HEADERS` from `src/main.py` — no longer reach
 what a request is tested against. Three channels remain open: a no-op
 `HopAdmission` in `src/hop.py`, a line that rebinds `src.hop._refuse` or
-`Admission.admit`, and any other edit to that module. **`hopstack.go` cannot
+`Admission.admit`, and any other edit to that module. **`hop.go` cannot
 detect any of them** — it reads source text, and a `class HopAdmission` that
 passes every request through satisfies it completely.
 
@@ -71,7 +71,7 @@ ship; the PR that wrote this paragraph specifies what it has to export.
 `Init`, `Start`, `Build` and `Deploy` read the stack the entry imports —
 `src/hop` defining `HopAdmission`, `authority-client` in `pyproject.toml` — and
 warn, then from `hopStackRequiredFrom` refuse, when it is absent
-(`hopstack.go`). That detects a service with **no** admission, which is the
+(`hop.go`). That detects a service with **no** admission, which is the
 whole installed base, and is what it is for. `Start` re-reads rather than
 trusting `Init`, because `Init` answers a response field and `Start` is the call
 that opens the socket.

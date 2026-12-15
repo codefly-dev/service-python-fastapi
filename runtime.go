@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -27,7 +28,10 @@ import (
 	"github.com/codefly-dev/core/shared"
 	"github.com/codefly-dev/core/wool"
 
+	"github.com/codefly-dev/service-python/pkg/hop"
+	"github.com/codefly-dev/service-python/pkg/nixflake"
 	pythonruntime "github.com/codefly-dev/service-python/pkg/runtime"
+	"github.com/codefly-dev/service-python/pkg/uvproject"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
@@ -181,11 +185,11 @@ type Runtime struct {
 	cacheLocation string
 
 	// hopStack is what of the hop's admission stack the project carries, read
-	// by Init (hopstack.go). It selects what uvicorn is pointed at and whether
+	// by Init (hop.go). It selects what uvicorn is pointed at and whether
 	// the agent-owned entry is written, so Start consumes it exactly as it
 	// consumes the ports — published under initMu, which is what serializes
 	// Init against Start.
-	hopStack hopStack
+	hopStack hop.Stack
 
 	// destroyed marks the runtime as torn down, guarded by runnerMu. Destroy
 	// cannot stop a Start that is already on its way — the watcher's debounce
@@ -315,7 +319,7 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 		// that does not exist inside it ("chdir to cwd ... no such file or
 		// directory", reported as `uv sync` exiting 127). Mount the project at
 		// its own path when the workspace mount does not already cover it.
-		if !within(s.Identity.WorkspacePath, s.Service.SourceLocation) {
+		if !uvproject.Within(s.Identity.WorkspacePath, s.Service.SourceLocation) {
 			dockerEnv.WithMount(s.Service.SourceLocation, s.Service.SourceLocation)
 		}
 		dockerEnv.WithPause()
@@ -375,7 +379,7 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 		if err != nil {
 			return nil, "", s.Wool.Wrapf(err, "cannot create git source mount")
 		}
-		dockerEnv.WithReadOnlyMount(gitSources, runtimeGitMount)
+		dockerEnv.WithReadOnlyMount(gitSources, uvproject.RuntimeGitMount)
 		dockerEnv.WithEnvironmentVariables(ctx, resources.Env("UV_CACHE_DIR", "/uv-cache"))
 
 		// The venv may link to a uv-managed interpreter. Give those interpreters
@@ -391,7 +395,7 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 	case s.Base.Runtime.IsNixRuntime():
 		// Provision the devShell (python3 + uv) when the project doesn't ship a
 		// flake.nix, so NewNixEnvironment has something to materialize.
-		if err := ensureNixFlake(s.Service.SourceLocation); err != nil {
+		if err := nixflake.Ensure(s.Service.SourceLocation); err != nil {
 			return nil, "", s.Wool.Wrapf(err, "cannot provision nix flake")
 		}
 		nixEnv, err := runners.NewNixEnvironment(ctx, s.Service.SourceLocation)
@@ -576,13 +580,13 @@ func (s *Runtime) Init(ctx context.Context, req *runtimev1.InitRequest) (*runtim
 	}
 
 	// What the service can admit, before anything is started: a project with no
-	// admission stack is what this agent starts unadmitted (hopstack.go), and
+	// admission stack is what this agent starts unadmitted (hop.go), and
 	// the one thing it must not do is start it silently.
-	s.hopStack, err = readHopStack(s.Service.SourceLocation)
+	s.hopStack, err = hop.ReadStack(s.Service.SourceLocation)
 	if err != nil {
 		return s.Base.Runtime.InitError(err)
 	}
-	if refusal, warn := checkHopStack(s.hopStack); refusal != nil {
+	if refusal, warn := hopPolicy.Check(s.hopStack); refusal != nil {
 		return s.Base.Runtime.InitError(refusal)
 	} else if warn != "" {
 		s.Wool.Warn(warn)
@@ -686,11 +690,11 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 	// socket; and a long-lived agent whose Init passed with a warning can reach
 	// a Start after the date has turned. The refusal belongs where the listener
 	// starts.
-	stack, stackErr := readHopStack(s.Service.SourceLocation)
+	stack, stackErr := hop.ReadStack(s.Service.SourceLocation)
 	if stackErr != nil {
 		return s.Base.Runtime.StartError(stackErr)
 	}
-	if refusal, warn := checkHopStack(stack); refusal != nil {
+	if refusal, warn := hopPolicy.Check(stack); refusal != nil {
 		return s.Base.Runtime.StartError(refusal)
 	} else if warn != "" {
 		s.Wool.Warn(warn)
@@ -700,15 +704,15 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 	// process: with hot reload, uvicorn re-imports whatever is on disk inside
 	// that process, so an edit made during a developer run would otherwise be
 	// what serves until the next launch.
-	if stack.complete() {
-		if err := writeHopEntry(s.Service.SourceLocation); err != nil {
+	if stack.Complete() {
+		if err := hopEntry.Write(s.Service.SourceLocation); err != nil {
 			return s.Base.Runtime.StartError(err)
 		}
 	}
 
 	inputs := startInputs(req)
 	launch := launchInputs(inputs, s.port, s.grpcPort, s.connectPort, s.FastAPI.Settings.HotReload) +
-		fmt.Sprintf("\ninit-fixture %q\nserved-app %q", s.initFixture, servedApp(s.hopStack))
+		fmt.Sprintf("\ninit-fixture %q\nserved-app %q", s.initFixture, hop.ServedApp(s.hopStack))
 
 	if s.runner != nil {
 		switch {
@@ -756,7 +760,7 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 	if err := writeUvicornLogging(ctx, s.Service.SourceLocation); err != nil {
 		return s.Base.Runtime.StartError(err)
 	}
-	proc, err := s.runnerEnvironment.NewProcess("uv", uvicornArgs(servedApp(s.hopStack), s.port, s.FastAPI.Settings.HotReload)...)
+	proc, err := s.runnerEnvironment.NewProcess("uv", uvicornArgs(hop.ServedApp(s.hopStack), s.port, s.FastAPI.Settings.HotReload)...)
 	if err != nil {
 		return s.Base.Runtime.StartError(err)
 	}
@@ -1031,7 +1035,7 @@ func grpcAnswers(ctx context.Context, address string) error {
 // which is not what a service configured without hot reload asked for.
 //
 // app is what uvicorn serves: the agent-owned entry that wraps the application
-// in the hop's admission (hopentry.go), never the application itself for a
+// in the hop's admission (hop.go), never the application itself for a
 // project that carries the stack the entry imports.
 //
 // Port zero is a service with no HTTP endpoint. Its app still runs under
@@ -1050,8 +1054,8 @@ func uvicornArgs(app string, port uint16, hotReload bool) []string {
 		// edit to it is not a source change to reload on. The reloader still
 		// re-imports it from disk on a reload another edit triggers, so an edit
 		// does survive inside a developer run until the next Start rewrites it
-		// — hopentry.go states what this boundary does and does not cover.
-		args = append(args, "--reload", "--reload-exclude", hopEntryModule)
+		// — service-python pkg/hop states what this boundary does and does not cover.
+		args = append(args, "--reload", "--reload-exclude", hop.EntryModule)
 	}
 	return args
 }
@@ -1500,4 +1504,19 @@ func (s *Runtime) GenerateOpenAPI(ctx context.Context, env runners.RunnerEnviron
 		return s.Wool.Wrapf(err, "cannot run openapi")
 	}
 	return nil
+}
+
+// syncUV runs `uv sync` for the project. A container stages the exact locked
+// git revisions with the host's git, into the directory CreateRunnerEnvironment
+// mounts read-only at uvproject.RuntimeGitMount, and removes them once uv has
+// read them (service-python pkg/uvproject).
+func (s *Runtime) syncUV(ctx context.Context, env runners.RunnerEnvironment, cacheLocation string) error {
+	options := uvproject.SyncOptions{ServiceDir: s.Location, SourceDir: s.Service.SourceLocation}
+	if s.Base.Runtime.IsContainerRuntime() {
+		// Only a container stages anything, and only a container run has the
+		// workspace identity the stage directory is named by.
+		options.Container = true
+		options.StageDir = filepath.Join(cacheLocation, "git-sources", s.UniqueWithWorkspace())
+	}
+	return uvproject.Sync(ctx, env, options)
 }

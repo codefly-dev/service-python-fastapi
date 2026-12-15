@@ -49,7 +49,7 @@ jobs:
       - name: Test (race detector)
         run: go test -race ./...
 
-  # `Nix: true` is advertised in GetAgentInformation and nixflake.go embeds the
+  # `Nix: true` is advertised in GetAgentInformation and service-python pkg/nixflake embeds the
   # devShell that backs it, but testmatrix skips a backend the host lacks — so
   # on a runner without nix the entire path is green by absence. This job puts
   # nix on the runner and builds the `requirenix` tag, whose test asserts the

@@ -9,7 +9,7 @@ migrates by hand, and this is the procedure.
 **Until 2027-02-01 the agent warns on `Init`, `Build` and `Deploy` and carries
 on.** From that date each of them refuses: a service that cannot admit a call is
 not started and not deployed. The date is `hopStackRequiredFrom` in
-`hopstack.go`, and a test asserts that this file and the warning state the same
+`hop.go`, and a test asserts that this file and the warning state the same
 one.
 
 What the agent looks for is the stack its own entry imports — `code/src/hop.py`

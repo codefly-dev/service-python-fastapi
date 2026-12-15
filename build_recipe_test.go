@@ -11,14 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
 	"github.com/codefly-dev/core/agents/services"
 	basev1 "github.com/codefly-dev/core/generated/go/codefly/base/v1"
 	builderv1 "github.com/codefly-dev/core/generated/go/codefly/services/builder/v1"
 	"github.com/codefly-dev/core/resources"
 	"github.com/codefly-dev/core/shared"
-	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 // createdBuilder loads and creates a fastapi service in a fresh temp directory
@@ -199,7 +200,7 @@ func TestBuildShipsSiblingPackages(t *testing.T) {
 		// uvicorn's logging configuration and filter, written by the builder (uvicorn_logging.go).
 		"COPY --chown=appuser code/uvicorn-log-config.json code/codefly_uvicorn_logging.py ./",
 		// The ASGI entry uvicorn is pointed at, written by the builder too
-		// (hopentry.go): the image serves what a native start serves.
+		// (hop.go): the image serves what a native start serves.
 		"COPY --chown=appuser code/codefly_hop_entry.py ./",
 	}, copies)
 }

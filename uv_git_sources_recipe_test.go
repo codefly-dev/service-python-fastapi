@@ -9,9 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/codefly-dev/core/agents/services"
 	builderv1 "github.com/codefly-dev/core/generated/go/codefly/services/builder/v1"
-	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -89,43 +90,6 @@ func requireDeclares(t *testing.T, want, got []*builderv1.GitSourceDownload) {
 	require.Len(t, got, len(want))
 	for i := range want {
 		require.Equal(t, want[i].String(), got[i].String())
-	}
-}
-
-// TestLockedGitSourcesDeclaresEachLockedCommitOnce reads the URL uv hands git
-// (the recorded one up to its query) and the locked commit, sorted, with a
-// repository at one commit declared once however many packages it builds. The
-// http and file sources are left out, named by package for the warning, and
-// left to the build to fetch as before.
-func TestLockedGitSourcesDeclaresEachLockedCommitOnce(t *testing.T) {
-	lock := filepath.Join(t.TempDir(), "uv.lock")
-	writeFile(t, lock, gitSourcesLock)
-	declared, unmirrored, err := lockedGitSources(lock)
-	require.NoError(t, err)
-	requireDeclares(t, gitSourcesDeclared, declared)
-	require.Equal(t, []unmirroredSource{
-		{Package: "libe", Reason: "repository must start with https:// or ssh://"},
-		{Package: "libf", Reason: "repository must start with https:// or ssh://"},
-		{Package: "libg", Reason: "repository must carry no user information over https"},
-		{Package: "libh", Reason: "repository must carry no percent-encoding"},
-		{Package: "libi", Reason: "repository must carry no @ in the path"},
-	}, unmirrored)
-
-	mirrors := uvGitMirrors(declared)
-	require.Len(t, mirrors, 2, "one mirror per repository")
-	require.Equal(t, services.GitSourceMirrorPath("https://git.example.invalid/acme/mono"), mirrors[0].Path)
-}
-
-// TestLockedGitSourcesRefusesAnUnpinnedSource: uv always records the full
-// commit id, so a git source without one is a malformed lock. The error names
-// the package, never the URL, which may carry a credential.
-func TestLockedGitSourcesRefusesAnUnpinnedSource(t *testing.T) {
-	for _, source := range []string{"https://token@git.example.invalid/acme/mono?rev=main", "https://token@git.example.invalid/acme/mono#8b58bb4"} {
-		lock := filepath.Join(t.TempDir(), "uv.lock")
-		writeFile(t, lock, fmt.Sprintf("version = 1\n\n[[package]]\nname = \"liba\"\nversion = \"0.1.0\"\nsource = { git = %q }\n", source))
-		_, _, err := lockedGitSources(lock)
-		require.ErrorContains(t, err, `package "liba"`)
-		require.NotContains(t, err.Error(), "token")
 	}
 }
 
@@ -244,38 +208,6 @@ func lockWith(sources ...string) string {
 		lock += fmt.Sprintf("\n[[package]]\nname = \"lib%d\"\nversion = \"0.1.0\"\nsource = { git = \"%s?rev=main#%s\" }\n", i, source, commitA)
 	}
 	return lock
-}
-
-// TestLockedGitSourcesLeavesOutAPrefixOfAnUndeclaredSource: git's insteadOf
-// rewrites every URL that begins with the declared one, so a declared URL
-// that begins another locked source's undeclared URL would send that source to
-// the wrong mirror. It is left out too, until no such capture remains.
-func TestLockedGitSourcesLeavesOutAPrefixOfAnUndeclaredSource(t *testing.T) {
-	lock := filepath.Join(t.TempDir(), "uv.lock")
-	writeFile(t, lock, lockWith("https://h.example/acme/mono", "https://h.example/acme/mono@v1",
-		"https://h.example/acme/x", "https://h.example/acme/xy", "https://h.example/acme/xyz@v1", "https://h.example/acme/kept"))
-	declared, unmirrored, err := lockedGitSources(lock)
-	require.NoError(t, err)
-	requireDeclares(t, []*builderv1.GitSourceDownload{{Repository: "https://h.example/acme/kept", Commit: commitA, MirrorContext: "uvsources"}}, declared)
-	var names []string
-	for _, source := range unmirrored {
-		names = append(names, source.Package)
-	}
-	require.ElementsMatch(t, []string{"lib0", "lib1", "lib2", "lib3", "lib4"}, names)
-	require.Contains(t, unmirrored, unmirroredSource{Package: "lib0", Reason: prefixCaptureReason})
-	require.Contains(t, unmirrored, unmirroredSource{Package: "lib2", Reason: prefixCaptureReason})
-}
-
-// TestLockedGitSourcesKeepsALongerDeclaredSource: git applies the longest
-// matching insteadOf, so two declared URLs, one beginning the other, each
-// reach their own mirror.
-func TestLockedGitSourcesKeepsALongerDeclaredSource(t *testing.T) {
-	lock := filepath.Join(t.TempDir(), "uv.lock")
-	writeFile(t, lock, lockWith("https://h.example/acme/mono", "https://h.example/acme/mono.git"))
-	declared, unmirrored, err := lockedGitSources(lock)
-	require.NoError(t, err)
-	require.Empty(t, unmirrored)
-	require.Len(t, declared, 2)
 }
 
 // runMapping renders the recipe for lock and runs its mirror mapping, then
