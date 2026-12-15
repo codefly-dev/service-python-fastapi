@@ -20,6 +20,7 @@ import (
 	runtimev1 "github.com/codefly-dev/core/generated/go/codefly/services/runtime/v1"
 	"github.com/codefly-dev/core/resources"
 	"github.com/codefly-dev/core/standards"
+	"github.com/codefly-dev/service-python/pkg/launch"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"gopkg.in/yaml.v3"
@@ -245,8 +246,8 @@ func TestGRPCAnswersNeedsAHandshake(t *testing.T) {
 	server := grpc.NewServer()
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
-	require.NoError(t, grpcAnswers(ctx, listener.Addr().String()))
-	require.NoError(t, grpcAnswers(ctx, "http://"+listener.Addr().String()), "a scheme in the address is not part of the target")
+	require.NoError(t, launch.GRPCAnswers(ctx, listener.Addr().String()))
+	require.NoError(t, launch.GRPCAnswers(ctx, "http://"+listener.Addr().String()), "a scheme in the address is not part of the target")
 
 	hangup, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -260,7 +261,7 @@ func TestGRPCAnswersNeedsAHandshake(t *testing.T) {
 			_ = conn.Close()
 		}
 	}()
-	require.Error(t, grpcAnswers(ctx, hangup.Addr().String()))
+	require.Error(t, launch.GRPCAnswers(ctx, hangup.Addr().String()))
 }
 
 // generateScaffoldStubs writes the gRPC bindings Sync generates with Buf the

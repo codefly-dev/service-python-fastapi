@@ -436,20 +436,6 @@ func TestStartSerializesConcurrentStarts(t *testing.T) {
 	require.Equal(t, []string{"trace"}, processEnv(serviceProcs[1], "LOG_LEVEL"))
 }
 
-// TestUnresolvedDependencies pins the diagnostic for dependency addresses that
-// no runtime context can reach — AddEndpoints drops those silently, which would
-// otherwise surface as a missing variable deep inside the running service.
-func TestUnresolvedDependencies(t *testing.T) {
-	reachable := dependencyMapping()
-	unreachable := dependencyMapping()
-	unreachable.Endpoint.Service = "cache"
-	unreachable.Instances[0].Access = resources.NewContainerNetworkAccess()
-
-	mappings := []*basev1.NetworkMapping{reachable, unreachable, nil}
-	require.Equal(t, []string{"mod/cache/rest"}, unresolvedDependencies(mappings, resources.NewNativeNetworkAccess()))
-	require.Empty(t, unresolvedDependencies([]*basev1.NetworkMapping{reachable}, resources.NewNativeNetworkAccess()))
-}
-
 // currentRunner reads the live generation the way the runtime's own code does.
 // The supervisor goroutine replaces it under the same mutex.
 // keepPathSpawnsNothing is why the keep-the-process path counts EVERY process
@@ -713,30 +699,6 @@ func TestConcurrentStartStopAndExits(t *testing.T) {
 	_, err := runtime.Stop(ctx, &runtimev1.StopRequest{})
 	require.NoError(t, err)
 	require.Nil(t, currentRunner(runtime))
-}
-
-// TestTailWriterKeepsRecentLines pins the bounded ring the exit diagnostic is
-// built from: the tail of a traceback is what identifies the failure, and it
-// must survive however the process chunked its output.
-func TestTailWriterKeepsRecentLines(t *testing.T) {
-	writer := &tailWriter{max: 3}
-	for i := range 5 {
-		_, err := fmt.Fprintf(writer, "line-%d\n", i)
-		require.NoError(t, err)
-	}
-	require.Equal(t, "line-2\nline-3\nline-4", writer.Tail())
-
-	split := &tailWriter{max: 3}
-	_, err := split.Write([]byte("Import"))
-	require.NoError(t, err)
-	_, err = split.Write([]byte("Error: boom\n\n"))
-	require.NoError(t, err)
-	require.Equal(t, "ImportError: boom", split.Tail())
-
-	unterminated := &tailWriter{max: 3}
-	_, err = unterminated.Write([]byte("dying words"))
-	require.NoError(t, err)
-	require.Equal(t, "dying words", unterminated.Tail())
 }
 
 // TestStartRelaunchesWhenInitRepublishesThePort pins that the restart decision

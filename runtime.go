@@ -5,12 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
-	"net/http"
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,13 +26,10 @@ import (
 	"github.com/codefly-dev/core/wool"
 
 	"github.com/codefly-dev/service-python/pkg/hop"
+	"github.com/codefly-dev/service-python/pkg/launch"
 	"github.com/codefly-dev/service-python/pkg/nixflake"
 	pythonruntime "github.com/codefly-dev/service-python/pkg/runtime"
 	"github.com/codefly-dev/service-python/pkg/uvproject"
-
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/connectivity"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 // Runtime is the FastAPI specialization of the generic Python Runtime.
@@ -164,7 +158,7 @@ type Runtime struct {
 	serveTimeout time.Duration
 
 	// answers performs one attempt to reach the endpoint; nil means an HTTP
-	// GET (httpAnswers). Tests whose process is a stand-in replace it.
+	// GET (launch.HTTPAnswers). Tests whose process is a stand-in replace it.
 	answers func(ctx context.Context, target string) error
 
 	// grpcPort is the mapped port for the service-owned gRPC listener, passed
@@ -710,8 +704,8 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 		}
 	}
 
-	inputs := startInputs(req)
-	launch := launchInputs(inputs, s.port, s.grpcPort, s.connectPort, s.FastAPI.Settings.HotReload) +
+	inputs := launch.StartInputs(req)
+	fingerprint := launchInputs(inputs, s.port, s.grpcPort, s.connectPort, s.FastAPI.Settings.HotReload) +
 		fmt.Sprintf("\ninit-fixture %q\nserved-app %q", s.initFixture, hop.ServedApp(s.hopStack))
 
 	if s.runner != nil {
@@ -721,7 +715,7 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 			// again is the chance to bring the service back, not something to
 			// answer from a stale handle.
 			s.Infof("fastapi app is no longer running, starting it again")
-		case launch == s.launchInputs:
+		case fingerprint == s.launchInputs:
 			// A running process keeps the environment AND the command line it
 			// was launched with, and uvicorn --reload already covers source
 			// edits, so nothing to do. The request alone cannot answer this:
@@ -776,7 +770,7 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 		return s.Base.Runtime.StartErrorf(err, "getting environment variables")
 	}
 
-	tail := &tailWriter{max: runnerTailLines}
+	tail := launch.NewTailWriter(launch.TailLines)
 	proc.WithOutput(io.MultiWriter(s.Logger, tail))
 	proc.WithDir(s.Service.SourceLocation)
 
@@ -811,7 +805,7 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 
 	s.runner = handle
 	s.startInputs = inputs
-	s.launchInputs = launch
+	s.launchInputs = fingerprint
 
 	if s.FastAPI.Settings.HotReload {
 		conf := services.NewWatchConfiguration(requirements)
@@ -884,11 +878,11 @@ const servePollInterval = 250 * time.Millisecond
 func (s *Runtime) serveTarget() (name, target string, answers func(context.Context, string) error) {
 	switch {
 	case s.serveAddress != "":
-		name, target, answers = "HTTP endpoint", httpTarget(s.serveAddress), httpAnswers
+		name, target, answers = "HTTP endpoint", launch.HTTPTarget(s.serveAddress), launch.HTTPAnswers
 	case s.connectAddress != "":
-		name, target, answers = "Connect face", httpTarget(s.connectAddress), httpAnswers
+		name, target, answers = "Connect face", launch.HTTPTarget(s.connectAddress), launch.HTTPAnswers
 	case s.grpcAddress != "":
-		name, target, answers = "gRPC server", s.grpcAddress, grpcAnswers
+		name, target, answers = "gRPC server", s.grpcAddress, launch.GRPCAnswers
 	default:
 		return "", "", nil
 	}
@@ -956,7 +950,7 @@ func (s *Runtime) awaitConnect(ctx context.Context, answers func(context.Context
 	if s.connectAddress == "" {
 		return nil
 	}
-	target := httpTarget(s.connectAddress)
+	target := launch.HTTPTarget(s.connectAddress)
 	deadline := time.Now().Add(connectGrace)
 	for {
 		err := answers(ctx, target)
@@ -969,63 +963,6 @@ func (s *Runtime) awaitConnect(ctx context.Context, answers func(context.Context
 		select {
 		case <-ctx.Done():
 		case <-time.After(servePollInterval):
-		}
-	}
-}
-
-// httpTarget is address as the URL of its root, whether or not it carries a
-// scheme.
-func httpTarget(address string) string {
-	if !strings.Contains(address, "://") {
-		address = "http://" + address
-	}
-	return strings.TrimRight(address, "/") + "/"
-}
-
-// serveClient is what httpAnswers probes with: one bounded attempt, and a
-// redirect counts as an answer since the endpoint is serving.
-var serveClient = &http.Client{
-	Timeout:       time.Second,
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
-
-// httpAnswers reports whether one GET to target got an HTTP response.
-func httpAnswers(ctx context.Context, target string) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return err
-	}
-	response, err := serveClient.Do(request)
-	if err != nil {
-		return err
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4<<10))
-	return response.Body.Close()
-}
-
-// grpcAnswers reports whether a gRPC server at address completes the HTTP/2
-// handshake within one bounded attempt. The connection is ready only once the
-// server's own SETTINGS frame arrives, which an engine's proxy accepting the
-// port on the server's behalf cannot send.
-func grpcAnswers(ctx context.Context, address string) error {
-	if _, hostPort, found := strings.Cut(address, "://"); found {
-		address = hostPort
-	}
-	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close() }()
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	conn.Connect()
-	for {
-		state := conn.GetState()
-		if state == connectivity.Ready {
-			return nil
-		}
-		if !conn.WaitForStateChange(ctx, state) {
-			return fmt.Errorf("no gRPC handshake at %s (%s)", address, state)
 		}
 	}
 }
@@ -1068,7 +1005,7 @@ func uvicornArgs(app string, port uint16, hotReload bool) []string {
 type runnerHandle struct {
 	proc   runners.Proc
 	cancel context.CancelFunc
-	tail   *tailWriter
+	tail   *launch.TailWriter
 
 	// exited is set by the supervisor as soon as the process is gone, so a
 	// Start landing before the supervisor reaches the mutex still sees a dead
@@ -1151,73 +1088,6 @@ func (s *Runtime) reportRunnerExit(handle *runnerHandle, err error) {
 	s.Base.Runtime.MarkRunnerExited(s.Wool.NewError("%s", message))
 }
 
-// runnerTailLines is how much process output the agent keeps to explain an
-// unexpected exit. A Python traceback is the diagnostic that matters here and
-// fits well inside it.
-const runnerTailLines = 20
-
-// tailWriter mirrors process output into a bounded ring of its most recent
-// lines. An exit status alone says nothing about why uvicorn died; the
-// traceback it printed on the way out does.
-type tailWriter struct {
-	mu      sync.Mutex
-	lines   []string
-	partial string
-	max     int
-}
-
-func (w *tailWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	segments := strings.Split(w.partial+string(p), "\n")
-	w.partial = segments[len(segments)-1]
-	for _, line := range segments[:len(segments)-1] {
-		line = strings.TrimRight(line, "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		w.lines = append(w.lines, line)
-	}
-	if len(w.lines) > w.max {
-		w.lines = slices.Clone(w.lines[len(w.lines)-w.max:])
-	}
-	return len(p), nil
-}
-
-func (w *tailWriter) Tail() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	lines := w.lines
-	if strings.TrimSpace(w.partial) != "" {
-		lines = append(slices.Clone(lines), w.partial)
-	}
-	return strings.Join(lines, "\n")
-}
-
-// startInputs renders the StartRequest fields this agent turns into process
-// environment: the per-service overrides of `codefly run --set`, the fixture
-// selector, and the addresses of the endpoints this service depends on.
-// req.Specs carries agent-specific runtime knobs and fastapi defines none, so
-// it is deliberately absent — a request differing only there produces an
-// identical process and must not cost a restart.
-func startInputs(req *runtimev1.StartRequest) string {
-	lines := []string{fmt.Sprintf("fixture %s", req.GetFixture())}
-	for _, key := range slices.Sorted(maps.Keys(req.GetOverrides())) {
-		lines = append(lines, fmt.Sprintf("override %s=%s", key, req.GetOverrides()[key]))
-	}
-	var dependencies []string
-	for _, mapping := range req.GetDependenciesNetworkMappings() {
-		endpoint := mapping.GetEndpoint()
-		for _, instance := range mapping.GetInstances() {
-			dependencies = append(dependencies, fmt.Sprintf("dependency %s/%s/%s/%s %s %s",
-				endpoint.GetModule(), endpoint.GetService(), endpoint.GetName(), endpoint.GetApi(),
-				instance.GetAccess().GetKind(), instance.GetAddress()))
-		}
-	}
-	slices.Sort(dependencies)
-	return strings.Join(append(lines, dependencies...), "\n")
-}
-
 // launchInputs extends the StartRequest fingerprint with the state this agent
 // owns rather than receives: the ports Init resolves from the proposed network
 // mappings, and the hot-reload setting. Both reach uvicorn's command line, so a
@@ -1246,7 +1116,7 @@ func (s *Runtime) applyStartInputs(ctx context.Context, req *runtimev1.StartRequ
 	}
 
 	networkAccess := resources.NetworkAccessFromRuntimeContext(s.Base.Runtime.RuntimeContext)
-	if unresolved := unresolvedDependencies(req.GetDependenciesNetworkMappings(), networkAccess); len(unresolved) > 0 {
+	if unresolved := launch.UnresolvedDependencies(req.GetDependenciesNetworkMappings(), networkAccess); len(unresolved) > 0 {
 		// AddEndpoints drops these silently, which surfaces much later as a
 		// missing variable inside the service rather than as a start problem.
 		s.Wool.Warn("dependency endpoints carry no address reachable from this runtime context and are not exported",
@@ -1259,32 +1129,6 @@ func (s *Runtime) applyStartInputs(ctx context.Context, req *runtimev1.StartRequ
 
 	s.EnvironmentVariables.SetRunning()
 	return nil
-}
-
-// unresolvedDependencies returns the dependency mappings that carry no instance
-// reachable from networkAccess, named module/service/endpoint. It mirrors the
-// filter AddEndpoints applies, which reports nothing when a mapping contributes
-// no address.
-func unresolvedDependencies(mappings []*basev1.NetworkMapping, networkAccess *basev1.NetworkAccess) []string {
-	var unresolved []string
-	for _, mapping := range mappings {
-		if mapping == nil {
-			continue
-		}
-		matched := false
-		for _, instance := range mapping.GetInstances() {
-			if instance.GetAccess().GetKind() == networkAccess.GetKind() {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			endpoint := mapping.GetEndpoint()
-			unresolved = append(unresolved, fmt.Sprintf("%s/%s/%s",
-				endpoint.GetModule(), endpoint.GetService(), endpoint.GetName()))
-		}
-	}
-	return unresolved
 }
 
 // processEnvironment returns what the service process runs with. All() already
@@ -1309,42 +1153,7 @@ func (s *Runtime) processEnvironment(req *runtimev1.StartRequest) ([]*resources.
 			withdrawn[key] = count
 		}
 	}
-	return withOverrides(envs, req.GetOverrides(), withdrawn), nil
-}
-
-// withOverrides resolves the keys this agent's overrides participate in, and
-// leaves every other entry exactly as the environment manager emitted it.
-//
-// The manager emits overrides ahead of the configuration-derived variables
-// (secrets included), so a configuration would otherwise shadow a `--set`
-// naming the same key: every earlier entry a current override claims is
-// dropped, and the override value is appended at the end.
-//
-// The manager also never forgets an override. withdrawn carries, per key, how
-// many stale entries an earlier start left behind; those are the first entries
-// the manager emits for that key, so dropping exactly that many reveals the
-// configuration value underneath — the value the service would have seen had
-// the override never been set.
-func withOverrides(envs []*resources.EnvironmentVariable, overrides map[string]string, withdrawn map[string]int) []*resources.EnvironmentVariable {
-	if len(overrides) == 0 && len(withdrawn) == 0 {
-		return envs
-	}
-	remaining := maps.Clone(withdrawn)
-	resolved := make([]*resources.EnvironmentVariable, 0, len(envs)+len(overrides))
-	for _, env := range envs {
-		if _, claimed := overrides[env.Key]; claimed {
-			continue
-		}
-		if remaining[env.Key] > 0 {
-			remaining[env.Key]--
-			continue
-		}
-		resolved = append(resolved, env)
-	}
-	for _, key := range slices.Sorted(maps.Keys(overrides)) {
-		resolved = append(resolved, resources.Env(key, overrides[key]))
-	}
-	return resolved
+	return launch.WithOverrides(envs, req.GetOverrides(), withdrawn), nil
 }
 
 // Test is INHERITED from *pythonruntime.Runtime (uv run pytest).
