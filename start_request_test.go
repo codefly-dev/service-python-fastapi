@@ -573,17 +573,46 @@ func TestInitRejectsRunnerNetworkChangeUntilStop(t *testing.T) {
 			require.Contains(t, second.GetStatus().GetMessage(), "Stop")
 			require.Len(t, env.started(), before)
 			require.Equal(t, tc.from.Kind, rt.Base.Runtime.RuntimeContext.Kind)
-			started, err := rt.Start(t.Context(), &runtimev1.StartRequest{})
+			dep := dependencyMapping()
+			dep.Instances = append(dep.Instances, &basev1.NetworkInstance{
+				Access: resources.NewContainerNetworkAccess(), Hostname: "store", Port: 9876, Address: "http://store:9876",
+			})
+			key := resources.EndpointAsEnvironmentVariableKey(resources.EndpointInformationFromProto(dep.Endpoint))
+			beforeAddr, afterAddr := dep.Instances[0].Address, dep.Instances[1].Address
+			if tc.from.Kind == resources.NewRuntimeContextContainer().Kind {
+				beforeAddr, afterAddr = afterAddr, beforeAddr
+			}
+			start := &runtimev1.StartRequest{
+				DependenciesNetworkMappings: []*basev1.NetworkMapping{dep},
+				Overrides:                   map[string]string{"LOG_LEVEL": "debug"},
+			}
+			started, err := rt.Start(t.Context(), start)
 			require.NoError(t, err)
 			require.Equal(t, runtimev1.StartStatus_STARTED, started.GetStatus().GetState(), started.GetStatus().GetMessage())
 			proc := uvicornProc(t, env)
 			require.Equal(t, tc.host, proc.args[slices.Index(proc.args, "--host")+1])
 			require.Equal(t, []string{"first"}, processEnv(proc, resources.FixturePrefix))
+			require.Equal(t, []string{beforeAddr}, processEnv(proc, key))
 			_, err = rt.Stop(t.Context(), &runtimev1.StopRequest{})
 			require.NoError(t, err)
 			require.Nil(t, rt.runnerEnvironment)
 			require.NoError(t, rt.SetRuntimeContext(t.Context(), tc.to))
 			require.Equal(t, tc.to.Kind, rt.Base.Runtime.RuntimeContext.Kind)
+
+			// The same mappings now select the other network instance.
+			replacement := &fakeRunnerEnvironment{}
+			rt.runnerEnvironment, rt.cacheLocation = replacement, t.TempDir()
+			req.Fixture = "replacement"
+			again, err := rt.Init(t.Context(), req)
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.InitStatus_READY, again.GetStatus().GetState(), again.GetStatus().GetMessage())
+			restarted, err := rt.Start(t.Context(), start)
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.StartStatus_STARTED, restarted.GetStatus().GetState(), restarted.GetStatus().GetMessage())
+			next := uvicornProc(t, replacement)
+			require.Equal(t, []string{afterAddr}, processEnv(next, key))
+			require.Equal(t, []string{"replacement"}, processEnv(next, resources.FixturePrefix))
+			require.Equal(t, 1, rt.appliedOverrides["LOG_LEVEL"])
 		})
 	}
 }

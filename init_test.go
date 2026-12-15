@@ -293,6 +293,9 @@ func TestInitAfterStopBuildsAFreshEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, first)
 
+	dep := dependencyMapping()
+	require.NoError(t, runtime.EnvironmentVariables.ResetDependencyEndpoints(ctx, []*basev1.NetworkMapping{dep}, resources.NewNativeNetworkAccess()))
+
 	resp, err := runtime.Stop(ctx, &runtimev1.StopRequest{})
 	require.NoError(t, err)
 	require.Equal(t, runtimev1.StopStatus_SUCCESS, resp.GetStatus().GetState(), resp.GetStatus().GetMessage())
@@ -301,4 +304,10 @@ func TestInitAfterStopBuildsAFreshEnvironment(t *testing.T) {
 	second, _, err := runtime.runnerEnv(ctx)
 	require.NoError(t, err)
 	require.False(t, second == first, "Stop shut the environment down; Init must not be handed the corpse")
+	key := resources.EndpointAsEnvironmentVariableKey(resources.EndpointInformationFromProto(dep.Endpoint))
+	inherited, err := runtime.EnvironmentVariables.All()
+	require.NoError(t, err)
+	for _, variable := range inherited {
+		require.NotEqual(t, key, variable.Key, "a fresh runner must not inherit the previous Start's dependency")
+	}
 }

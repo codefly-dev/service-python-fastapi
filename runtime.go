@@ -441,6 +441,12 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 		env = localEnv
 	}
 
+	// A replacement runner inherits All() before Start supplies its mappings.
+	// Keep the previous process's dependency addresses out of that snapshot.
+	access := resources.NetworkAccessFromRuntimeContext(s.Base.Runtime.RuntimeContext)
+	if err := s.EnvironmentVariables.ResetDependencyEndpoints(ctx, nil, access); err != nil {
+		return nil, "", s.Wool.Wrapf(err, "cannot clear dependency endpoints")
+	}
 	allEnvs, err := s.EnvironmentVariables.All()
 	if err != nil {
 		return nil, "", s.Wool.Wrapf(err, "cannot get environment variables")
@@ -846,10 +852,12 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 	}
 
 	if inputs != s.startInputs {
-		if err := s.applyStartInputs(ctx, req); err != nil {
-			return s.Base.Runtime.StartErrorf(err, "applying start request")
-		}
+		s.applyStartOverrides(req)
 	}
+	if err := s.selectStartDependencies(ctx, req); err != nil {
+		return s.Base.Runtime.StartErrorf(err, "applying start request")
+	}
+	s.EnvironmentVariables.SetRunning()
 
 	requestEnvs, err := s.processEnvironment(req)
 	if err != nil {
@@ -1274,18 +1282,13 @@ func (s *Runtime) reportRunnerExit(handle *runnerHandle, err error) {
 // process launched under different values is not serving what the caller asked
 // for even when the StartRequest is byte-identical.
 //
-// It is deliberately separate from startInputs: that one gates applyStartInputs,
-// which must fire only when the request itself changed, because the environment
-// manager appends overrides and endpoints without ever removing any.
+// startInputs separately guards the append-only override manager.
 func launchInputs(requestInputs string, port uint16, grpcPort uint16, connectPort uint16, hotReload bool) string {
 	return fmt.Sprintf("%s\nport %d\ngrpc-port %d\nconnect-port %d\nhot-reload %t", requestInputs, port, grpcPort, connectPort, hotReload)
 }
 
-// applyStartInputs folds the StartRequest into the environment manager. Callers
-// must only invoke it when the inputs actually changed: the manager appends
-// overrides and endpoints without ever removing any, so re-folding an unchanged
-// request would grow those slices on every restart.
-func (s *Runtime) applyStartInputs(ctx context.Context, req *runtimev1.StartRequest) error {
+// Only fold overrides when the request changes. The manager appends them.
+func (s *Runtime) applyStartOverrides(req *runtimev1.StartRequest) {
 	overrides := req.GetOverrides()
 	s.EnvironmentVariables.AddOverrides(overrides)
 	if s.appliedOverrides == nil {
@@ -1294,7 +1297,11 @@ func (s *Runtime) applyStartInputs(ctx context.Context, req *runtimev1.StartRequ
 	for key := range overrides {
 		s.appliedOverrides[key]++
 	}
+}
 
+// Even a byte-identical StartRequest can select different addresses after
+// Stop and Init change the runner's network. Resolve on every actual launch.
+func (s *Runtime) selectStartDependencies(ctx context.Context, req *runtimev1.StartRequest) error {
 	networkAccess := resources.NetworkAccessFromRuntimeContext(s.Base.Runtime.RuntimeContext)
 	if unresolved := launch.UnresolvedDependencies(req.GetDependenciesNetworkMappings(), networkAccess); len(unresolved) > 0 {
 		// AddEndpoints drops these silently, which surfaces much later as a
@@ -1309,7 +1316,6 @@ func (s *Runtime) applyStartInputs(ctx context.Context, req *runtimev1.StartRequ
 		return s.Wool.Wrapf(err, "cannot add dependency endpoints")
 	}
 
-	s.EnvironmentVariables.SetRunning()
 	return nil
 }
 
