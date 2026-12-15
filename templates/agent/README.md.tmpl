@@ -101,6 +101,7 @@ dependencies or prove acceptance by a deployment's vulnerability and secret poli
 A native or Nix launch binds Uvicorn to IPv4 loopback. For services with gRPC or Connect listeners, the agent sets
 `CODEFLY_LISTEN_HOST` to the same address. It owns this setting just as it owns `CODEFLY_GRPC_PORT`
 and `CODEFLY_CONNECT_PORT`. Start overrides cannot widen the binding.
+Call Stop before switching an initialized runtime to a different backend.
 A container still serves its mapped port from inside its own network namespace.
 A service without an HTTP endpoint keeps Uvicorn on an unpublished loopback
 port in either mode.

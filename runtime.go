@@ -486,13 +486,22 @@ func (s *Runtime) runnerEnv(ctx context.Context) (runners.RunnerEnvironment, str
 	return s.CreateRunnerEnvironment(ctx)
 }
 
-// SetRuntimeContext publishes the runtime context under runnerMu. Init calls
-// it while Destroy reads the same field through IsContainerRuntime and Start
-// reads it through applyStartInputs, both holding the lock.
+// SetRuntimeContext publishes the resolved backend under runnerMu, the same
+// lock held by Start and Destroy while they read it.
 func (s *Runtime) SetRuntimeContext(_ context.Context, runtimeContext *basev1.RuntimeContext) error {
 	s.runnerMu.Lock()
 	defer s.runnerMu.Unlock()
-	s.Base.Runtime.RuntimeContext = pythonhelpers.SetPythonRuntimeContext(runtimeContext)
+	return s.setRuntimeContextLocked(pythonhelpers.SetPythonRuntimeContext(runtimeContext))
+}
+
+func (s *Runtime) setRuntimeContextLocked(next *basev1.RuntimeContext) error {
+	// runnerEnv reuses its backend until Stop. A new context cannot turn a
+	// host process into a container or change its network namespace.
+	current := s.Base.Runtime.RuntimeContext.GetKind()
+	if (s.runnerEnvironment != nil || s.runner != nil) && current != next.Kind {
+		return fmt.Errorf("cannot change runner from %s to %s while initialized: call Stop before Init", current, next.Kind)
+	}
+	s.Base.Runtime.RuntimeContext = next
 	return nil
 }
 
@@ -505,18 +514,6 @@ func (s *Runtime) Init(ctx context.Context, req *runtimev1.InitRequest) (*runtim
 	s.initMu.Lock()
 	defer s.initMu.Unlock()
 
-	// Init opens a new lifecycle, so a runtime torn down earlier accepts work
-	// again — otherwise Init would succeed and every later Start refuse.
-	s.runnerMu.Lock()
-	s.destroyed = false
-	s.initFixture = req.GetFixture()
-	s.EnvironmentVariables.ResetFixture(s.initFixture)
-	s.runnerMu.Unlock()
-
-	if err := s.SetRuntimeContext(ctx, req.RuntimeContext); err != nil {
-		return s.Base.Runtime.InitError(err)
-	}
-
 	// The image this run starts the service from. The manifest's choice wins
 	// over the one the run built, and is validated whatever the context: a
 	// valid supplied image must not hide a manifest pinned to `latest`, nor a
@@ -526,15 +523,33 @@ func (s *Runtime) Init(ctx context.Context, req *runtimev1.InitRequest) (*runtim
 	if err != nil {
 		return s.Base.Runtime.InitErrorf(err, "cannot select the image to run")
 	}
+	next := pythonhelpers.SetPythonRuntimeContext(req.RuntimeContext)
 	var builtImage *resources.DockerImage
-	if selected != nil && s.Base.Runtime.IsContainerRuntime() {
+	if next.Kind == resources.RuntimeContextContainer {
 		builtImage = selected
-		s.Wool.Forwardf("this run starts the image %s", builtImage.FullName())
 	}
+
+	// An image's tooling runner can be native even when the service runs
+	// in Docker. It must never become the service runner. Reject changes
+	// before replacing any state that Start can still use after a refusal.
 	s.runnerMu.Lock()
+	if (s.runnerEnvironment != nil || s.runner != nil) && (s.builtImage != nil) != (builtImage != nil) {
+		s.runnerMu.Unlock()
+		return s.Base.Runtime.InitError(errors.New("cannot switch between image and source while initialized: call Stop before Init"))
+	}
+	if err := s.setRuntimeContextLocked(next); err != nil {
+		s.runnerMu.Unlock()
+		return s.Base.Runtime.InitError(err)
+	}
+	s.destroyed = false
+	s.initFixture = req.GetFixture()
+	s.EnvironmentVariables.ResetFixture(s.initFixture)
 	s.builtImage, s.builtImageLocal = builtImage, builtImage != nil && !fromManifest
 	s.runnerMu.Unlock()
 
+	if builtImage != nil {
+		s.Wool.Forwardf("this run starts the image %s", builtImage.FullName())
+	}
 	s.Wool.Forwardf("starting execution environment in %s mode", s.Base.Runtime.RuntimeContext.Kind)
 
 	s.EnvironmentVariables.SetRuntimeContext(s.Base.Runtime.RuntimeContext)
@@ -768,7 +783,7 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 	containerNetwork := resources.NetworkAccessFromRuntimeContext(s.Base.Runtime.RuntimeContext).GetKind() == resources.NetworkAccessContainer
 	inputs := launch.StartInputs(req)
 	fingerprint := launchInputs(inputs, s.port, s.grpcPort, s.connectPort, s.FastAPI.Settings.HotReload) +
-		fmt.Sprintf("\ninit-fixture %q\nserved-app %q\ncontainer-network %t", s.initFixture, hop.ServedApp(s.hopStack), containerNetwork)
+		fmt.Sprintf("\ninit-fixture %q\nserved-app %q", s.initFixture, hop.ServedApp(s.hopStack))
 	if s.builtImage != nil {
 		// A rebuilt image is a different process to run, however unchanged the
 		// request and the ports are.

@@ -538,19 +538,83 @@ func TestStartSelectsPrivateListenerHost(t *testing.T) {
 	}
 }
 
-func TestListenerScopeChangeRestartsTheProcess(t *testing.T) {
-	rt, env := startTestRuntime(t)
-	rt.port, rt.grpcPort = 8080, 9090
-	rt.Base.Runtime.RuntimeContext = resources.NewRuntimeContextContainer()
-	_, err := rt.Start(t.Context(), &runtimev1.StartRequest{})
+// Reinitializing does not replace the cached execution environment. It must
+// not reinterpret a host runner as a container (or the reverse).
+func TestInitRejectsRunnerNetworkChangeUntilStop(t *testing.T) {
+	for _, tc := range []struct {
+		from, to *basev1.RuntimeContext
+		host     string
+	}{
+		{resources.NewRuntimeContextNative(), resources.NewRuntimeContextContainer(), "127.0.0.1"},
+		{resources.NewRuntimeContextNix(), resources.NewRuntimeContextContainer(), "127.0.0.1"},
+		{resources.NewRuntimeContextContainer(), resources.NewRuntimeContextNative(), "0.0.0.0"},
+		{resources.NewRuntimeContextContainer(), resources.NewRuntimeContextNix(), "0.0.0.0"},
+	} {
+		t.Run(tc.from.Kind+"-to-"+tc.to.Kind, func(t *testing.T) {
+			isolateWorkingDir(t)
+			rt, env, req := initStartTestRuntime(t)
+			environment, err := resources.LocalEnvironment().Proto()
+			require.NoError(t, err)
+			rt.Environment = environment
+			rt.Base.Runtime.RuntimeContext = tc.from
+			req.RuntimeContext, req.Fixture = tc.from, "first"
+			mapping := req.ProposedNetworkMappings[0]
+			mapping.Instances = append(mapping.Instances, &basev1.NetworkInstance{
+				Access: resources.NewContainerNetworkAccess(), Hostname: "probe", Port: 9999, Address: "http://probe:9999",
+			})
+			first, err := rt.Init(t.Context(), req)
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.InitStatus_READY, first.GetStatus().GetState(), first.GetStatus().GetMessage())
+			before := len(env.started())
+			req.RuntimeContext, req.Fixture = tc.to, "refused"
+			second, err := rt.Init(t.Context(), req)
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.InitStatus_ERROR, second.GetStatus().GetState())
+			require.Contains(t, second.GetStatus().GetMessage(), "Stop")
+			require.Len(t, env.started(), before)
+			require.Equal(t, tc.from.Kind, rt.Base.Runtime.RuntimeContext.Kind)
+			started, err := rt.Start(t.Context(), &runtimev1.StartRequest{})
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.StartStatus_STARTED, started.GetStatus().GetState(), started.GetStatus().GetMessage())
+			proc := uvicornProc(t, env)
+			require.Equal(t, tc.host, proc.args[slices.Index(proc.args, "--host")+1])
+			require.Equal(t, []string{"first"}, processEnv(proc, resources.FixturePrefix))
+			_, err = rt.Stop(t.Context(), &runtimev1.StopRequest{})
+			require.NoError(t, err)
+			require.Nil(t, rt.runnerEnvironment)
+			require.NoError(t, rt.SetRuntimeContext(t.Context(), tc.to))
+			require.Equal(t, tc.to.Kind, rt.Base.Runtime.RuntimeContext.Kind)
+		})
+	}
+}
+
+// A built-image run can cache a host toolchain even though its service
+// context says container. A source launch may never inherit that toolchain.
+func TestInitRejectsReusingImageToolchainForSource(t *testing.T) {
+	isolateWorkingDir(t)
+	rt, req := initTestRuntime(t)
+	req.RuntimeContext = resources.NewRuntimeContextContainer()
+	req.RuntimeImage, req.Fixture = suppliedImage, "image"
+	m := req.ProposedNetworkMappings[0]
+	m.Instances = append(m.Instances, &basev1.NetworkInstance{
+		Access: resources.NewContainerNetworkAccess(), Hostname: "probe", Port: 9999, Address: "http://probe:9999",
+	})
+	environment, err := resources.LocalEnvironment().Proto()
 	require.NoError(t, err)
-	rt.Base.Runtime.RuntimeContext = resources.NewRuntimeContextNative()
-	_, err = rt.Start(t.Context(), &runtimev1.StartRequest{})
+	rt.Environment = environment
+	first, err := rt.Init(t.Context(), req)
 	require.NoError(t, err)
-	procs := uvicornProcs(env)
-	require.Len(t, procs, 2)
-	require.True(t, procs[0].isStopped())
-	require.Equal(t, []string{"127.0.0.1"}, processEnv(procs[1], "CODEFLY_LISTEN_HOST"))
+	require.Equal(t, runtimev1.InitStatus_READY, first.GetStatus().GetState(), first.GetStatus().GetMessage())
+	tooling := &fakeRunnerEnvironment{}
+	rt.runnerEnvironment, rt.cacheLocation = tooling, t.TempDir()
+	req.RuntimeImage, req.Fixture = "", "source"
+	second, err := rt.Init(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, runtimev1.InitStatus_ERROR, second.GetStatus().GetState())
+	require.Contains(t, second.GetStatus().GetMessage(), "Stop")
+	require.Empty(t, tooling.started())
+	require.Equal(t, "image", rt.initFixture)
+	require.Equal(t, suppliedImage, rt.builtImage.FullName())
 }
 
 // TestUvicornArgsReloadIsConditional pins the command line: --reload makes

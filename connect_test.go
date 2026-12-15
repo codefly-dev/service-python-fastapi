@@ -194,6 +194,7 @@ func TestGeneratedMainServesConnect(t *testing.T) {
 	require.NoError(t, builder.syncConnectFace())
 	authority := serveHopAuthority(t)
 	app := bootScaffold(t, code, true, authority)
+	requirePrivateScaffoldListeners(t, app.rest, app.grpc, app.connect)
 	// A Connect call reaches the gRPC server's interceptor as the procedure it
 	// addressed, which is what the hop signs for it; unstamped it is refused
 	// there, however it arrived.
@@ -253,6 +254,24 @@ type scaffoldApp struct {
 	rest, grpc, connect uint16
 }
 
+// A successful request to localhost also succeeds against a wildcard. Inspect
+// every binding of the three ephemeral ports while the real app is serving.
+func requirePrivateScaffoldListeners(t *testing.T, ports ...uint16) {
+	t.Helper()
+	for _, port := range ports {
+		out, err := exec.CommandContext(t.Context(), "lsof", "-nP", "-Fn", "-sTCP:LISTEN", fmt.Sprintf("-iTCP:%d", port)).CombinedOutput()
+		require.NoError(t, err, string(out))
+		var addresses []string
+		for _, line := range strings.Split(string(out), "\n") {
+			if addr, ok := strings.CutPrefix(line, "n"); ok {
+				addresses = append(addresses, addr)
+			}
+		}
+		t.Logf("listener addresses: %v", addresses)
+		require.Equal(t, []string{net.JoinHostPort("127.0.0.1", fmt.Sprint(port))}, addresses)
+	}
+}
+
 // startScaffold launches the scaffold's app under uvicorn with the variables
 // the runtime hands it: where the authority answers, which the app refuses to
 // start without, and CODEFLY_CONNECT_PORT only when connect is on.
@@ -273,7 +292,7 @@ func startScaffold(t *testing.T, code string, connect bool, authority *hopAuthor
 	}
 	// Appended after the inherited environment so they win over whatever the
 	// host happens to export under the same names.
-	environment = append(environment, fmt.Sprintf("CODEFLY_GRPC_PORT=%d", app.grpc))
+	environment = append(environment, listenHostKey+"="+privateListenHost, fmt.Sprintf("CODEFLY_GRPC_PORT=%d", app.grpc))
 	environment = append(environment, authority.environment()...)
 	if connect {
 		environment = append(environment, fmt.Sprintf("CODEFLY_CONNECT_PORT=%d", app.connect))
