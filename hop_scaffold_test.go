@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
-	agentv1 "github.com/codefly-dev/core/generated/go/codefly/services/agent/v1"
 	"github.com/stretchr/testify/require"
+
+	agentv1 "github.com/codefly-dev/core/generated/go/codefly/services/agent/v1"
+	"github.com/codefly-dev/service-python/pkg/hop"
 )
 
 // TestTheScaffoldProvesItsOwnAdmission runs a generated service's own pytest
@@ -68,8 +70,8 @@ func TestAGeneratedServiceRefusesToStartWithoutTheVerifiersInputs(t *testing.T) 
 	}
 	_, root := createServiceForTest(t, nil)
 	port := freePort(t)
-	require.NoError(t, writeHopEntry(filepath.Join(root, "code")))
-	app := exec.Command("uv", "run", "uvicorn", hopEntryApp,
+	require.NoError(t, hopEntry.Write(filepath.Join(root, "code")))
+	app := exec.Command("uv", "run", "uvicorn", hop.EntryApp,
 		"--host", "127.0.0.1", "--port", fmt.Sprint(port))
 	app.Dir = filepath.Join(root, "code")
 	var environment []string

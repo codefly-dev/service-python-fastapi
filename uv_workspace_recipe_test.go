@@ -9,9 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/codefly-dev/core/agents/services"
 	builderv1 "github.com/codefly-dev/core/generated/go/codefly/services/builder/v1"
-	"github.com/stretchr/testify/require"
 )
 
 // workspaceRequiresPython is outside the Python the base image carries, so the
@@ -66,63 +67,6 @@ func lockWorkspace(t *testing.T, serviceDir string) bool {
 	output, err := lock.CombinedOutput()
 	require.NoError(t, err, "uv lock: %s", output)
 	return true
-}
-
-func TestEnclosingUVWorkspaceFindsTheMembership(t *testing.T) {
-	service := t.TempDir()
-	writeFile(t, filepath.Join(service, "module.codefly.yaml"), "name: mod\n")
-	uvWorkspaceService(t, service, workspaceRequiresPython)
-	writeFile(t, filepath.Join(service, "uv.lock"), "version = 1\n")
-
-	membership, err := enclosingUVWorkspace(service, filepath.Join(service, "code"))
-	require.NoError(t, err)
-	require.Equal(t, &uvWorkspaceMembership{Root: ".", Member: "code"}, membership)
-}
-
-func TestEnclosingUVWorkspaceLeavesAProjectWithItsOwnLock(t *testing.T) {
-	service := t.TempDir()
-	uvWorkspaceService(t, service, workspaceRequiresPython)
-	writeFile(t, filepath.Join(service, "uv.lock"), "version = 1\n")
-	writeFile(t, filepath.Join(service, "code", "uv.lock"), "version = 1\n")
-
-	membership, err := enclosingUVWorkspace(service, filepath.Join(service, "code"))
-	require.NoError(t, err)
-	require.Nil(t, membership, "a project with its own lock is its own root")
-}
-
-func TestEnclosingUVWorkspaceHonoursMembersAndExclude(t *testing.T) {
-	workspace := &uvWorkspaceTable{Members: []string{"code", "packages/*"}, Exclude: []string{"packages/scratch"}}
-	require.True(t, workspace.lists("code"))
-	require.True(t, workspace.lists("packages/greeting"))
-	require.False(t, workspace.lists("packages/scratch"), "an excluded directory is not a member")
-	require.False(t, workspace.lists("tools"), "an unlisted directory is not a member")
-
-	service := t.TempDir()
-	writeFile(t, filepath.Join(service, "pyproject.toml"), "[tool.uv.workspace]\nmembers = [\"packages/*\"]\n")
-	writeFile(t, filepath.Join(service, "uv.lock"), "version = 1\n")
-	writeFile(t, filepath.Join(service, "code", "pyproject.toml"), "[project]\nname = \"x\"\nversion = \"0\"\n")
-	membership, err := enclosingUVWorkspace(service, filepath.Join(service, "code"))
-	require.NoError(t, err)
-	require.Nil(t, membership, "uv treats an unlisted project as standalone")
-}
-
-func TestEnclosingUVWorkspaceRefusesAWorkspaceWithoutALock(t *testing.T) {
-	service := t.TempDir()
-	uvWorkspaceService(t, service, workspaceRequiresPython)
-	_, err := enclosingUVWorkspace(service, filepath.Join(service, "code"))
-	require.ErrorContains(t, err, "has no uv.lock")
-}
-
-func TestEnclosingUVWorkspaceRefusesARootOutsideTheService(t *testing.T) {
-	repository := t.TempDir()
-	writeFile(t, filepath.Join(repository, "module.codefly.yaml"), "name: mod\n")
-	writeFile(t, filepath.Join(repository, "pyproject.toml"), "[tool.uv.workspace]\nmembers = [\"services/*/code\"]\n")
-	writeFile(t, filepath.Join(repository, "uv.lock"), "version = 1\n")
-	service := filepath.Join(repository, "services", "api")
-	writeFile(t, filepath.Join(service, "code", "pyproject.toml"), "[project]\nname = \"api\"\nversion = \"0\"\n")
-
-	_, err := enclosingUVWorkspace(service, filepath.Join(service, "code"))
-	require.ErrorContains(t, err, "outside the service")
 }
 
 // TestWorkspaceMemberRecipeCopiesTheWorkspace pins the recipe a workspace member

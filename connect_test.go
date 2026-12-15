@@ -16,11 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+
 	agenttesting "github.com/codefly-dev/core/agents/testing"
 	agentv1 "github.com/codefly-dev/core/generated/go/codefly/services/agent/v1"
 	builderv1 "github.com/codefly-dev/core/generated/go/codefly/services/builder/v1"
-	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
+	"github.com/codefly-dev/service-python/pkg/hop"
 )
 
 // TestSettingsParseConnectEndpoint proves the setting reads at go-grpc's
@@ -259,9 +261,9 @@ func startScaffold(t *testing.T, code string, connect bool, authority *hopAuthor
 	app := &scaffoldApp{output: &lockedOutput{}, exited: make(chan error, 1),
 		rest: freePort(t), grpc: freePort(t), connect: freePort(t)}
 	// The agent's entry, which is what a start serves: the admission is applied
-	// there rather than in the scaffold's own source (hopentry.go).
-	require.NoError(t, writeHopEntry(code))
-	app.cmd = exec.Command("uv", "run", "uvicorn", hopEntryApp, "--host", "127.0.0.1", "--port", fmt.Sprint(app.rest))
+	// there rather than in the scaffold's own source (hop.go).
+	require.NoError(t, hopEntry.Write(code))
+	app.cmd = exec.Command("uv", "run", "uvicorn", hop.EntryApp, "--host", "127.0.0.1", "--port", fmt.Sprint(app.rest))
 	app.cmd.Dir = code
 	var environment []string
 	for _, variable := range os.Environ() {

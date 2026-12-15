@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/codefly-dev/core/runners/dockerrun"
 	"github.com/codefly-dev/core/runners/recoveryscope"
 	"github.com/codefly-dev/core/runners/testmatrix"
+	"github.com/codefly-dev/service-python/pkg/nixflake"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,16 +39,11 @@ func TestPythonFastAPILifecycle_Matrix(t *testing.T) {
 	defer os.RemoveAll(dir)
 
 	// Provision the nix devShell (python3 + uv) into the work dir so the nix
-	// backend has a flake to materialize — mirrors what the runtime does via
-	// ensureNixFlake. Without it the nix subtest has no flake and fails.
-	for _, f := range []string{"flake.nix", "flake.lock"} {
-		data, rerr := os.ReadFile(filepath.Join("nix", f))
-		if rerr != nil {
-			t.Fatalf("read nix/%s: %v", f, rerr)
-		}
-		if werr := os.WriteFile(filepath.Join(dir, f), data, 0o644); werr != nil {
-			t.Fatalf("write %s: %v", f, werr)
-		}
+	// backend has a flake to materialize — exactly what the runtime does
+	// (service-python pkg/nixflake). Without it the nix subtest has no flake
+	// and fails.
+	if err := nixflake.Ensure(dir); err != nil {
+		t.Fatalf("provision the nix flake: %v", err)
 	}
 
 	// python:3.12-slim has /usr/local/bin/python3 directly, no entrypoint

@@ -8,11 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	basev1 "github.com/codefly-dev/core/generated/go/codefly/base/v1"
 	"github.com/codefly-dev/core/resources"
 	"github.com/codefly-dev/core/shared"
 	"github.com/codefly-dev/core/standards"
-	"github.com/stretchr/testify/require"
+	"github.com/codefly-dev/service-python/pkg/uvproject"
 )
 
 // TestContainerEnvironmentCarriesAProjectOutsideTheWorkspace pins the mount a
@@ -71,7 +73,7 @@ func TestContainerEnvironmentCarriesAProjectOutsideTheWorkspace(t *testing.T) {
 		}},
 	}}
 
-	require.False(t, within(workspace, source),
+	require.False(t, uvproject.Within(workspace, source),
 		"the fixture must place the project outside the workspace, as a composed module is")
 
 	env, cache, err := runtime.CreateRunnerEnvironment(ctx)

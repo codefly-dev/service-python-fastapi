@@ -9,8 +9,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
-	"strings"
 
 	"github.com/codefly-dev/core/agents/communicate"
 	"github.com/codefly-dev/core/agents/services"
@@ -27,6 +25,9 @@ import (
 	"github.com/codefly-dev/core/wool"
 
 	pythonbuilder "github.com/codefly-dev/service-python/pkg/builder"
+	"github.com/codefly-dev/service-python/pkg/hop"
+	"github.com/codefly-dev/service-python/pkg/probes"
+	"github.com/codefly-dev/service-python/pkg/uvproject"
 )
 
 // Builder is the FastAPI specialization of the generic Python Builder.
@@ -127,7 +128,7 @@ func (s *Builder) Update(ctx context.Context, _ *builderv1.UpdateRequest) (*buil
 	}
 	// The agent's entry, and the readiness probe that has to move with it, so a
 	// service that took the admission on by hand is served through the wrap
-	// this agent owns and stays reachable by a kubelet (hopentry.go).
+	// this agent owns and stays reachable by a kubelet (hop.go).
 	if err := s.adoptHopEntry(ctx); err != nil {
 		return nil, err
 	}
@@ -141,15 +142,15 @@ func (s *Builder) Update(ctx context.Context, _ *builderv1.UpdateRequest) (*buil
 // command, so the command that writes the entry has to do both or the document
 // is false. Update and Sync both call this, and a test asserts the pairing.
 func (s *Builder) adoptHopEntry(ctx context.Context) error {
-	stack, err := readHopStack(s.SourceLocation)
+	stack, err := hop.ReadStack(s.SourceLocation)
 	if err != nil {
 		return err
 	}
-	if stack.secondWrap {
-		return secondWrapRefusal()
+	if stack.SecondWrap {
+		return hop.SecondWrapRefusal()
 	}
-	if stack.complete() {
-		if err := writeHopEntry(s.SourceLocation); err != nil {
+	if stack.Complete() {
+		if err := hopEntry.Write(s.SourceLocation); err != nil {
 			return err
 		}
 	}
@@ -163,7 +164,7 @@ func (s *Builder) adoptHopEntry(ctx context.Context) error {
 // scaffolded with, and /version is admitted like every other route the moment
 // the admission is installed — a kubelet carries no admission, so it reads 401,
 // every replica is NotReady for ever, and nothing in the rollout names the
-// cause. hopReadinessPath is the path the admission leaves open, and it answers
+// cause. hop.ReadinessPath is the path the admission leaves open, and it answers
 // 200 only while the replica holds the authority's keys, which is what
 // readiness is asking.
 //
@@ -175,10 +176,10 @@ func (s *Builder) adoptHopEntry(ctx context.Context) error {
 // Either way the move happens only when the service's own source declares the
 // route being moved to. The failure this exists to prevent is a probe on a path
 // that answers 404, and a halfway migration is exactly how to cause it.
-func (s *Builder) alignReadinessProbe(ctx context.Context, stack hopStack) error {
-	from, to := legacyReadinessPath, hopReadinessPath
-	if !stack.complete() {
-		from, to = hopReadinessPath, legacyReadinessPath
+func (s *Builder) alignReadinessProbe(ctx context.Context, stack hop.Stack) error {
+	from, to := hop.LegacyReadinessPath, hop.ReadinessPath
+	if !stack.Complete() {
+		from, to = hop.ReadinessPath, hop.LegacyReadinessPath
 	}
 	moved := false
 	for _, endpoint := range s.Base.Service.Endpoints {
@@ -218,14 +219,14 @@ func (s *Builder) alignReadinessProbe(ctx context.Context, stack hopStack) error
 	return nil
 }
 
-// servesRoute reports whether the project declares route. hopReadinessPath has
+// servesRoute reports whether the project declares route. hop.ReadinessPath has
 // its own reader (servesOpenReadiness); this is the same search for either
 // direction of the move.
 func servesRoute(sourceDir, route string) (bool, error) {
-	if route == hopReadinessPath {
-		return servesOpenReadiness(sourceDir)
+	if route == hop.ReadinessPath {
+		return hop.ServesOpenReadiness(sourceDir)
 	}
-	return servesDeclaredRoute(sourceDir, route)
+	return hop.ServesDeclaredRoute(sourceDir, route)
 }
 
 // Sync generates gRPC client stubs for declared dependencies.
@@ -261,7 +262,7 @@ func (s *Builder) Sync(ctx context.Context, _ *builderv1.SyncRequest) (*builderv
 		return s.Base.Builder.SyncError(err)
 	}
 	// The ASGI entry is the agent's too, and regenerated here for the same
-	// reason the Connect face is: a hand edit to it is drift (hopentry.go). The
+	// reason the Connect face is: a hand edit to it is drift (hop.go). The
 	// readiness probe moves with it — docs/hop-migration.md sends an owner
 	// here, and writing the entry without moving the probe is the NotReady
 	// failure that document exists to prevent.
@@ -368,19 +369,19 @@ type DockerTemplating struct {
 	// itself, which renders the Dockerfile this agent has always rendered.
 	ServicePrefix  string
 	ProjectWorkdir string
-	Carried        []CarriedSource
+	Carried        []uvproject.CarriedSource
 
 	// UVWorkspace is set when the project is a member of a uv workspace rooted
 	// in the service: the recipe copies that workspace and syncs the project
 	// from MemberWorkdir, its directory in the builder stage.
-	UVWorkspace   *uvWorkspaceMembership
+	UVWorkspace   *uvproject.WorkspaceMembership
 	MemberWorkdir string
 	// IgnorePatterns are the dockerignore entries of a recipe that copies the
 	// service tree whole.
 	IgnorePatterns []string
 	// GitSources are the repositories of the git commits the lock pins, which
-	// the builder stage reads from the caller's mirrors (uvgitsources.go).
-	GitSources []uvGitMirror
+	// the builder stage reads from the caller's mirrors (service-python pkg/uvproject).
+	GitSources []uvproject.GitMirror
 	// NoHTTPEndpoint starts uvicorn on a loopback port the system picks, as a
 	// native start does (uvicornArgs): a service with no HTTP endpoint serves
 	// no HTTP in the image either.
@@ -389,7 +390,7 @@ type DockerTemplating struct {
 	// HopEntry is the agent-owned ASGI entry the runtime stage copies, and
 	// ServedApp what its CMD serves: the entry for a project that carries the
 	// admission stack the entry imports, the application itself for one that
-	// does not (hopentry.go, hopstack.go). The image serves exactly what a
+	// does not (hop.go). The image serves exactly what a
 	// native start serves.
 	HopEntry  string
 	ServedApp string
@@ -436,28 +437,28 @@ func (s *Builder) Build(ctx context.Context, req *builderv1.BuildRequest) (*buil
 	}
 	// The ASGI entry the image's CMD serves, written into the project before
 	// the context is assembled from it, exactly as a native start writes it.
-	hopStack, err := readHopStack(s.SourceLocation)
+	hopStack, err := hop.ReadStack(s.SourceLocation)
 	if err != nil {
 		return s.Base.Builder.BuildError(err)
 	}
-	if refusal, warn := checkHopStack(hopStack); refusal != nil {
+	if refusal, warn := hopPolicy.Check(hopStack); refusal != nil {
 		return s.Base.Builder.BuildError(refusal)
 	} else if warn != "" {
 		s.Wool.Warn(warn)
 	}
-	if hopStack.complete() {
-		if err := writeHopEntry(s.SourceLocation); err != nil {
+	if hopStack.Complete() {
+		if err := hopEntry.Write(s.SourceLocation); err != nil {
 			return s.Base.Builder.BuildError(err)
 		}
 	}
-	membership, err := enclosingUVWorkspace(s.Location, s.SourceLocation)
+	membership, err := uvproject.EnclosingWorkspace(s.Location, s.SourceLocation)
 
 	if err != nil {
 		return s.Base.Builder.BuildError(err)
 	}
-	var assembled *assembledContext
+	var assembled *uvproject.AssembledContext
 	if membership != nil {
-		if err := pathSourcesStayInService(s.Location, s.SourceLocation, membership); err != nil {
+		if err := uvproject.PathSourcesStayInService(s.Location, s.SourceLocation, membership); err != nil {
 			return s.Base.Builder.BuildError(err)
 		}
 	} else {
@@ -466,16 +467,16 @@ func (s *Builder) Build(ctx context.Context, req *builderv1.BuildRequest) (*buil
 		// carry what leaves the project into an assembled context so the builder
 		// stage resolves what the host resolves. A service with no such path
 		// assembles nothing.
-		assembled, err = assembleUVContext(s.Location, s.SourceLocation, outputDir)
+		assembled, err = uvproject.AssembleContext(s.Location, s.SourceLocation, outputDir)
 		if err != nil {
 			return s.Base.Builder.BuildError(err)
 		}
 	}
-	components, err := imageComponents(s.SourceLocation)
+	components, err := uvproject.ImageComponents(s.SourceLocation, requirements.All())
 	if err != nil {
 		return s.Base.Builder.BuildError(err)
 	}
-	gitSources, unmirrored, err := lockedGitSources(uvLockPath(s.Location, s.SourceLocation, membership))
+	gitSources, unmirrored, err := uvproject.LockedGitSources(uvproject.LockPath(s.Location, s.SourceLocation, membership))
 	if err != nil {
 		return s.Base.Builder.BuildError(err)
 	}
@@ -492,13 +493,13 @@ func (s *Builder) Build(ctx context.Context, req *builderv1.BuildRequest) (*buil
 		Builder:        runtimeImage.FullName(),
 		Components:     components,
 		UVImage:        uvImage,
-		ProjectWorkdir: defaultProjectWorkdir,
-		GitSources:     uvGitMirrors(gitSources),
+		ProjectWorkdir: uvproject.DefaultProjectWorkdir,
+		GitSources:     uvproject.GitMirrors(gitSources),
 		NoHTTPEndpoint: s.FastAPI.HTTPEndpoint == nil,
-		ServedApp:      servedApp(hopStack),
+		ServedApp:      hop.ServedApp(hopStack),
 	}
-	if hopStack.complete() {
-		docker.HopEntry = hopEntryModule
+	if hopStack.Complete() {
+		docker.HopEntry = hop.EntryModule
 	}
 
 	if assembled != nil {
@@ -508,8 +509,8 @@ func (s *Builder) Build(ctx context.Context, req *builderv1.BuildRequest) (*buil
 	}
 	if membership != nil {
 		docker.UVWorkspace = membership
-		docker.MemberWorkdir = path.Join(defaultProjectWorkdir, membership.Root, membership.Member)
-		docker.IgnorePatterns = ephemeralIgnorePatterns()
+		docker.MemberWorkdir = path.Join(uvproject.DefaultProjectWorkdir, membership.Root, membership.Member)
+		docker.IgnorePatterns = uvproject.EphemeralIgnorePatterns()
 	}
 	if err := s.Base.Templates(ctx, docker, services.WithBuilder(builderFS).WithDestination("%s", outputDir)); err != nil {
 		return s.Base.Builder.BuildError(err)
@@ -528,7 +529,7 @@ func (s *Builder) Build(ctx context.Context, req *builderv1.BuildRequest) (*buil
 		Name:         "app",
 		Dockerfile:   "Dockerfile",
 		Context:      ".",
-		Dockerignore: dockerignoreOf(emitted),
+		Dockerignore: uvproject.DockerignoreOf(emitted),
 		Image:        image,
 		Platforms:    services.RecipeBuildPlatforms(),
 	}
@@ -541,74 +542,6 @@ func (s *Builder) Build(ctx context.Context, req *builderv1.BuildRequest) (*buil
 	}
 	s.Base.Builder.WithBuildPlan(plan)
 	return s.Base.Builder.BuildResponse()
-}
-
-// testsPackage is the test tree Create scaffolds beside src. It is importable
-// locally but is not part of the application, so the image does not ship it.
-const testsPackage = "tests"
-
-// imageComponents is every service-relative source tree the runtime stage
-// copies: code/src, which uvicorn imports the app from, and every other
-// top-level Python package in the project directory.
-//
-// Locally the service runs as `uv run uvicorn src.main:app` from code/, so
-// every package beside src is importable twice over — from the working
-// directory uvicorn puts on sys.path, and from the project uv installs. The
-// image installs dependencies only (`uv sync --no-install-project`) and runs
-// from /app/code, so a sibling package it does not copy is a service that
-// passes every local run and dies in the container with ModuleNotFoundError.
-// Copying each package keeps the working directory the one thing that makes
-// them importable in both places.
-//
-// A package is a directory holding __init__.py. Build outputs and tool caches
-// are never packages of the application, and neither is the test tree.
-func imageComponents(sourceDir string) ([]string, error) {
-	components := requirements.All()
-	shipped := map[string]bool{}
-	for _, component := range components {
-		shipped[component] = true
-	}
-	entries, err := os.ReadDir(sourceDir)
-	if err != nil {
-		return nil, fmt.Errorf("cannot list the Python project at %s: %w", sourceDir, err)
-	}
-	var packages []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.IsDir() || name == testsPackage || ephemeralSourceDirectories[name] || strings.HasPrefix(name, ".") {
-			continue
-		}
-		component := path.Join(filepath.Base(sourceDir), name)
-		if shipped[component] {
-			continue
-		}
-		marker, err := os.Stat(filepath.Join(sourceDir, name, "__init__.py"))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !marker.Mode().IsRegular() {
-			continue
-		}
-		packages = append(packages, component)
-	}
-	sort.Strings(packages)
-	return append(components, packages...), nil
-}
-
-// dockerignoreOf names the ignore file only when this build rendered one.
-// Probing the destination instead would adopt a stale file: the executor copies
-// the referenced ignore to the path buildx discovers, so one left behind by an
-// older template set would silently keep files out of the image.
-func dockerignoreOf(emitted []string) string {
-	for _, name := range emitted {
-		if name == "dockerignore" {
-			return name
-		}
-	}
-	return ""
 }
 
 // SBOM serves both evidence scopes. Source inventory stays with the generic
@@ -723,12 +656,12 @@ func (s *Builder) Deploy(ctx context.Context, req *builderv1.DeploymentRequest) 
 	}
 	// What the deployed replicas can admit. A deployment is where an
 	// unadmitted service is reachable by whatever can address the cluster, so
-	// the same refusal Init makes applies here (hopstack.go).
-	stack, err := readHopStack(s.SourceLocation)
+	// the same refusal Init makes applies here (hop.go).
+	stack, err := hop.ReadStack(s.SourceLocation)
 	if err != nil {
 		return nil, err
 	}
-	if refusal, warn := checkHopStack(stack); refusal != nil {
+	if refusal, warn := hopPolicy.Check(stack); refusal != nil {
 		return nil, refusal
 	} else if warn != "" {
 		s.Wool.Warn(warn)
@@ -742,7 +675,7 @@ func (s *Builder) Deploy(ctx context.Context, req *builderv1.DeploymentRequest) 
 	}
 	// A restricted render is what a cell runs, and a cell's execution
 	// admission refuses an exec probe: probe natively there.
-	probes, err := deploymentProbesFor(listener, req.GetDeployment().GetKubernetes().GetProfile())
+	probes, err := probes.RenderFor(listener, httpContainerPort(), req.GetDeployment().GetKubernetes().GetProfile())
 	if err != nil {
 		return nil, err
 	}
@@ -845,8 +778,8 @@ func (s *Builder) Create(ctx context.Context, _ *builderv1.CreateRequest) (*buil
 	// from templates/factory, because a factory template becomes the service's
 	// own file the moment it is rendered and this one stays the agent's: it is
 	// what keeps the hop's admission out of reach of an edit to src/
-	// (hopentry.go). The scaffold's own suite is served through it too.
-	if err := writeHopEntry(s.SourceLocation); err != nil {
+	// (hop.go). The scaffold's own suite is served through it too.
+	if err := hopEntry.Write(s.SourceLocation); err != nil {
 		return s.Base.Builder.CreateError(err)
 	}
 	if err := s.CreateEndpoints(ctx); err != nil {
@@ -864,14 +797,14 @@ func (s *Builder) CreateEndpoints(ctx context.Context) error {
 	// New scaffolds explicitly declare the policy supported by their /ready
 	// route. Existing authored services are loaded, never rewritten by Deploy.
 	//
-	// hopReadinessPath, not /version: every route the generated app serves is
+	// hop.ReadinessPath, not /version: every route the generated app serves is
 	// admitted by the authority's hop, and a kubelet carries no admission.
 	// /health and /ready are the two the app serves unauthenticated, and /ready
 	// answers 200 only while the replica holds the authority's keys — so a
 	// replica that cannot admit a call withdraws from rotation instead of
 	// refusing every call it is given.
 	endpoint.Health = &resources.Health{
-		Readiness: &resources.Probe{Kind: resources.ProbeKindHTTP, Path: hopReadinessPath, Statuses: []string{"200"}},
+		Readiness: &resources.Probe{Kind: resources.ProbeKindHTTP, Path: hop.ReadinessPath, Statuses: []string{"200"}},
 		Startup:   &resources.Probe{Kind: resources.ProbeKindTransport, Period: "2s", FailureThreshold: 30},
 		Liveness:  &resources.Probe{Kind: resources.ProbeKindTransport},
 	}

@@ -11,29 +11,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	builderv1 "github.com/codefly-dev/core/generated/go/codefly/services/builder/v1"
 	runtimev1 "github.com/codefly-dev/core/generated/go/codefly/services/runtime/v1"
 	"github.com/codefly-dev/core/resources"
-	"github.com/stretchr/testify/require"
+	"github.com/codefly-dev/service-python/pkg/hop"
 )
 
-// TestMain pins the clock the admission deadline is read against (hopstack.go)
+// TestMain pins the clock the admission deadline is read against (hop.go)
 // for the whole suite. Without it every test that builds a source tree by hand
 // — and so has no admission stack in it — would pass while the migration window
 // is open and start failing on the day it closes, for a reason that has nothing
 // to do with the change that happened to be in flight. The tests that assert
 // the refusal set the clock themselves.
 func TestMain(m *testing.M) {
-	hopStackNow = func() time.Time { return hopStackRequiredFrom.Add(-24 * time.Hour) }
+	hop.Now = func() time.Time { return hopStackRequiredFrom.Add(-24 * time.Hour) }
 	os.Exit(m.Run())
 }
 
 // migrationClosed moves the clock past the deadline for one test.
 func migrationClosed(t *testing.T) {
 	t.Helper()
-	previous := hopStackNow
-	hopStackNow = func() time.Time { return hopStackRequiredFrom.Add(24 * time.Hour) }
-	t.Cleanup(func() { hopStackNow = previous })
+	previous := hop.Now
+	hop.Now = func() time.Time { return hopStackRequiredFrom.Add(24 * time.Hour) }
+	t.Cleanup(func() { hop.Now = previous })
 }
 
 // unmigratedProject is a service as it was scaffolded before the hop's
@@ -55,9 +57,9 @@ func TestTheAdmissionIsTheAgentsAndNotTheServicesOwnSource(t *testing.T) {
 	_, root := createServiceForTest(t, nil)
 	code := filepath.Join(root, "code")
 
-	entry, err := os.ReadFile(filepath.Join(code, hopEntryModule))
+	entry, err := os.ReadFile(filepath.Join(code, hop.EntryModule))
 	require.NoError(t, err)
-	require.Equal(t, hopEntrySource, string(entry), "the entry Create wrote is not the agent's")
+	require.Equal(t, hopEntry.Source(), string(entry), "the entry Create wrote is not the agent's")
 	require.Contains(t, string(entry), "do not edit it")
 	require.Contains(t, string(entry), "_WRAP = HopAdmission(")
 
@@ -83,10 +85,10 @@ func TestTheAdmissionIsTheAgentsAndNotTheServicesOwnSource(t *testing.T) {
 	require.NotContains(t, string(main), "add_middleware(HopAdmission)")
 	require.Contains(t, string(main), "codefly_hop_entry")
 
-	stack, err := readHopStack(code)
+	stack, err := hop.ReadStack(code)
 	require.NoError(t, err)
-	require.True(t, stack.complete(), "the scaffold does not carry the stack its entry imports")
-	require.Equal(t, hopEntryApp, servedApp(stack))
+	require.True(t, stack.Complete(), "the scaffold does not carry the stack its entry imports")
+	require.Equal(t, hop.EntryApp, hop.ServedApp(stack))
 }
 
 // TestStartServesTheEntryAndRewritesIt is what makes the ownership hold over
@@ -98,24 +100,24 @@ func TestStartServesTheEntryAndRewritesIt(t *testing.T) {
 	code := filepath.Join(root, "code")
 	runtime, env := startTestRuntime(t)
 	runtime.Service.SourceLocation = code
-	stack, err := readHopStack(code)
+	stack, err := hop.ReadStack(code)
 	require.NoError(t, err)
 	runtime.hopStack = stack
 
 	// An author's edit, of the only two kinds that matter: serving the
 	// application unwrapped, and no entry at all.
-	require.NoError(t, os.WriteFile(filepath.Join(code, hopEntryModule),
+	require.NoError(t, os.WriteFile(filepath.Join(code, hop.EntryModule),
 		[]byte("from src.main import app\n"), 0o644))
 
 	_, err = runtime.Start(context.Background(), &runtimev1.StartRequest{})
 	require.NoError(t, err)
 	require.Len(t, uvicornProcs(env), 1)
-	require.Contains(t, uvicornProcs(env)[0].args, hopEntryApp)
-	require.NotContains(t, uvicornProcs(env)[0].args, unadmittedApp)
+	require.Contains(t, uvicornProcs(env)[0].args, hop.EntryApp)
+	require.NotContains(t, uvicornProcs(env)[0].args, hop.UnadmittedApp)
 
-	rewritten, err := os.ReadFile(filepath.Join(code, hopEntryModule))
+	rewritten, err := os.ReadFile(filepath.Join(code, hop.EntryModule))
 	require.NoError(t, err)
-	require.Equal(t, hopEntrySource, string(rewritten), "the start served an entry the agent did not write")
+	require.Equal(t, hopEntry.Source(), string(rewritten), "the start served an entry the agent did not write")
 }
 
 // TestTheImageServesTheSameEntryANativeStartServes: the recipe is the other
@@ -125,9 +127,9 @@ func TestTheImageServesTheSameEntryANativeStartServes(t *testing.T) {
 	builder, _ := createdBuilder(t)
 	outputDir := t.TempDir()
 	dockerfile := dockerfileOf(t, outputDir, emitRecipe(t, builder, outputDir))
-	require.Contains(t, dockerfile, fmt.Sprintf("code/%s ./", hopEntryModule))
-	require.Contains(t, dockerfile, fmt.Sprintf(`CMD ["uvicorn", "%s"`, hopEntryApp))
-	require.NotContains(t, dockerfile, fmt.Sprintf(`"%s"`, unadmittedApp))
+	require.Contains(t, dockerfile, fmt.Sprintf("code/%s ./", hop.EntryModule))
+	require.Contains(t, dockerfile, fmt.Sprintf(`CMD ["uvicorn", "%s"`, hop.EntryApp))
+	require.NotContains(t, dockerfile, fmt.Sprintf(`"%s"`, hop.UnadmittedApp))
 }
 
 // TestInitWarnsThenRefusesAServiceThatCannotAdmitACall is the installed base,
@@ -144,7 +146,7 @@ func TestInitWarnsThenRefusesAServiceThatCannotAdmitACall(t *testing.T) {
 	open, err := runtime.Init(context.Background(), req)
 	require.NoError(t, err)
 	require.NotEqual(t, runtimev1.InitStatus_ERROR, open.GetStatus().GetState(), open.GetStatus().GetMessage())
-	require.Equal(t, unadmittedApp, servedApp(runtime.hopStack),
+	require.Equal(t, hop.UnadmittedApp, hop.ServedApp(runtime.hopStack),
 		"a service with no verifier was pointed at an entry whose import cannot resolve")
 
 	migrationClosed(t)
@@ -179,7 +181,7 @@ func TestUpdateMovesALegacyReadinessProbeOffTheAdmittedRoute(t *testing.T) {
 
 	legacy := builder.Base.Service.Endpoints[0]
 	legacy.Health = &resources.Health{
-		Readiness: &resources.Probe{Kind: resources.ProbeKindHTTP, Path: legacyReadinessPath, Statuses: []string{"200"}},
+		Readiness: &resources.Probe{Kind: resources.ProbeKindHTTP, Path: hop.LegacyReadinessPath, Statuses: []string{"200"}},
 		Startup:   &resources.Probe{Kind: resources.ProbeKindTransport, Period: "2s", FailureThreshold: 30},
 		Liveness:  &resources.Probe{Kind: resources.ProbeKindTransport},
 	}
@@ -187,13 +189,13 @@ func TestUpdateMovesALegacyReadinessProbeOffTheAdmittedRoute(t *testing.T) {
 
 	_, err := builder.Update(ctx, &builderv1.UpdateRequest{})
 	require.NoError(t, err)
-	require.Equal(t, hopReadinessPath, builder.Base.Service.Endpoints[0].Health.Readiness.Path)
+	require.Equal(t, hop.ReadinessPath, builder.Base.Service.Endpoints[0].Health.Readiness.Path)
 
 	// Recorded, not only held in memory: the probe the kubelet gets is the one
 	// on disk, read back by whatever loads the service next.
 	reloaded, err := resources.LoadServiceFromDir(ctx, builder.Location)
 	require.NoError(t, err)
-	require.Equal(t, hopReadinessPath, reloaded.Endpoints[0].Health.Readiness.Path)
+	require.Equal(t, hop.ReadinessPath, reloaded.Endpoints[0].Health.Readiness.Path)
 }
 
 // TestUpdateLeavesAnUnmigratedReadinessProbeAlone: a service with no admission
@@ -206,7 +208,7 @@ func TestUpdateLeavesAnUnmigratedReadinessProbeAlone(t *testing.T) {
 
 	legacy := builder.Base.Service.Endpoints[0]
 	legacy.Health = &resources.Health{
-		Readiness: &resources.Probe{Kind: resources.ProbeKindHTTP, Path: legacyReadinessPath, Statuses: []string{"200"}},
+		Readiness: &resources.Probe{Kind: resources.ProbeKindHTTP, Path: hop.LegacyReadinessPath, Statuses: []string{"200"}},
 		Startup:   &resources.Probe{Kind: resources.ProbeKindTransport, Period: "2s", FailureThreshold: 30},
 		Liveness:  &resources.Probe{Kind: resources.ProbeKindTransport},
 	}
@@ -214,7 +216,7 @@ func TestUpdateLeavesAnUnmigratedReadinessProbeAlone(t *testing.T) {
 
 	_, err := builder.Update(ctx, &builderv1.UpdateRequest{})
 	require.NoError(t, err)
-	require.Equal(t, legacyReadinessPath, builder.Base.Service.Endpoints[0].Health.Readiness.Path)
+	require.Equal(t, hop.LegacyReadinessPath, builder.Base.Service.Endpoints[0].Health.Readiness.Path)
 }
 
 // TestTheEntryAdmitsARouteTheApplicationNeverAsksToBeAdmitted is the property,
@@ -278,9 +280,9 @@ func TestTheMigrationDeadlineIsStatedWhereAServiceOwnerMeetsIt(t *testing.T) {
 	stated := hopStackRequiredFrom.Format(time.DateOnly)
 	require.Contains(t, string(procedure), stated,
 		"docs/hop-migration.md does not state the date hopStackRequiredFrom enforces")
-	require.Contains(t, hopStackWarning(hopStack{}), stated)
-	require.Contains(t, hopStackRefusal(hopStack{}).Error(), stated)
-	require.True(t, strings.Contains(string(procedure), hopEntryModule),
+	require.Contains(t, hopPolicy.Warning(hop.Stack{}), stated)
+	require.Contains(t, hopPolicy.Refusal(hop.Stack{}).Error(), stated)
+	require.True(t, strings.Contains(string(procedure), hop.EntryModule),
 		"the procedure does not name the entry a migrated service is served through")
 }
 
@@ -327,10 +329,10 @@ func TestAServiceThatInstallsTheWrapItselfIsRefused(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "src", "main.py"),
 		[]byte("app = None\napp.add_middleware(HopAdmission)\n"), 0o600))
 
-	stack, err := readHopStack(source)
+	stack, err := hop.ReadStack(source)
 	require.NoError(t, err)
-	require.True(t, stack.secondWrap)
-	refusal, warn := checkHopStack(stack)
+	require.True(t, stack.SecondWrap)
+	refusal, warn := hopPolicy.Check(stack)
 	require.Error(t, refusal)
 	require.Empty(t, warn)
 	require.ErrorContains(t, refusal, "stamp_replayed")
@@ -380,33 +382,15 @@ func TestStartRewritesTheEntryEvenWhenItKeepsTheProcess(t *testing.T) {
 
 	// An edit during the developer run, then a Start with identical inputs:
 	// the process is kept, and the entry is still the agent's.
-	require.NoError(t, os.WriteFile(filepath.Join(code, hopEntryModule),
+	require.NoError(t, os.WriteFile(filepath.Join(code, hop.EntryModule),
 		[]byte("from src.main import app\n"), 0o644))
 	_, err = runtime.Start(ctx, &runtimev1.StartRequest{})
 	require.NoError(t, err)
 	require.Len(t, uvicornProcs(env), 1, "the process was replaced, so this is not the branch under test")
 
-	kept, err := os.ReadFile(filepath.Join(code, hopEntryModule))
+	kept, err := os.ReadFile(filepath.Join(code, hop.EntryModule))
 	require.NoError(t, err)
-	require.Equal(t, hopEntrySource, string(kept))
-}
-
-// TestAPackageCannotShadowTheEntry: CPython resolves a package before a
-// same-named module in one sys.path entry, and uvicorn puts the working
-// directory first — so code/codefly_hop_entry/ would win over the agent's file
-// and serve the unwrapped application while the agent rewrote a module nothing
-// imports.
-func TestAPackageCannotShadowTheEntry(t *testing.T) {
-	_, root := createServiceForTest(t, nil)
-	code := filepath.Join(root, "code")
-	shadow := filepath.Join(code, hopEntryPackage)
-	require.NoError(t, os.MkdirAll(shadow, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(shadow, "__init__.py"),
-		[]byte("from src.main import app\n"), 0o644))
-
-	require.NoError(t, writeHopEntry(code))
-	_, err := os.Stat(shadow)
-	require.True(t, os.IsNotExist(err), "the shadowing package survived the entry being written")
+	require.Equal(t, hopEntry.Source(), string(kept))
 }
 
 // TestSyncMovesTheReadinessProbeWithTheEntry pairs the command the migration
@@ -416,15 +400,15 @@ func TestAPackageCannotShadowTheEntry(t *testing.T) {
 func TestSyncMovesTheReadinessProbeWithTheEntry(t *testing.T) {
 	builder, _ := createdBuilder(t)
 	ctx := context.Background()
-	legacyReadiness(t, builder, legacyReadinessPath, []string{"200"})
+	legacyReadiness(t, builder, hop.LegacyReadinessPath, []string{"200"})
 
 	_, err := builder.Sync(ctx, &builderv1.SyncRequest{})
 	require.NoError(t, err)
-	require.Equal(t, hopReadinessPath, builder.Base.Service.Endpoints[0].Health.Readiness.Path)
+	require.Equal(t, hop.ReadinessPath, builder.Base.Service.Endpoints[0].Health.Readiness.Path)
 
-	entry, err := os.ReadFile(filepath.Join(builder.SourceLocation, hopEntryModule))
+	entry, err := os.ReadFile(filepath.Join(builder.SourceLocation, hop.EntryModule))
 	require.NoError(t, err)
-	require.Equal(t, hopEntrySource, string(entry))
+	require.Equal(t, hopEntry.Source(), string(entry))
 }
 
 // TestAHalfwayMigrationKeepsItsReadinessProbe: the stack is there, the open
@@ -434,11 +418,11 @@ func TestAHalfwayMigrationKeepsItsReadinessProbe(t *testing.T) {
 	builder, _ := createdBuilder(t)
 	ctx := context.Background()
 	builder.SourceLocation = migratedSource(t, false)
-	legacyReadiness(t, builder, legacyReadinessPath, []string{"200"})
+	legacyReadiness(t, builder, hop.LegacyReadinessPath, []string{"200"})
 
 	_, err := builder.Update(ctx, &builderv1.UpdateRequest{})
 	require.NoError(t, err)
-	require.Equal(t, legacyReadinessPath, builder.Base.Service.Endpoints[0].Health.Readiness.Path)
+	require.Equal(t, hop.LegacyReadinessPath, builder.Base.Service.Endpoints[0].Health.Readiness.Path)
 }
 
 // TestTheReadinessMoveReverses: an owner who starts a migration, hits a problem
@@ -448,11 +432,11 @@ func TestTheReadinessMoveReverses(t *testing.T) {
 	builder, _ := createdBuilder(t)
 	ctx := context.Background()
 	require.NoError(t, os.Remove(filepath.Join(builder.SourceLocation, "src", "hop.py")))
-	legacyReadiness(t, builder, hopReadinessPath, []string{"200"})
+	legacyReadiness(t, builder, hop.ReadinessPath, []string{"200"})
 
 	_, err := builder.Update(ctx, &builderv1.UpdateRequest{})
 	require.NoError(t, err)
-	require.Equal(t, legacyReadinessPath, builder.Base.Service.Endpoints[0].Health.Readiness.Path)
+	require.Equal(t, hop.LegacyReadinessPath, builder.Base.Service.Endpoints[0].Health.Readiness.Path)
 }
 
 // TestTheReadinessMoveKeepsAuthoredStatuses: the accepted statuses are the
@@ -460,12 +444,12 @@ func TestTheReadinessMoveReverses(t *testing.T) {
 func TestTheReadinessMoveKeepsAuthoredStatuses(t *testing.T) {
 	builder, _ := createdBuilder(t)
 	ctx := context.Background()
-	legacyReadiness(t, builder, legacyReadinessPath, []string{"200", "204"})
+	legacyReadiness(t, builder, hop.LegacyReadinessPath, []string{"200", "204"})
 
 	_, err := builder.Update(ctx, &builderv1.UpdateRequest{})
 	require.NoError(t, err)
 	readiness := builder.Base.Service.Endpoints[0].Health.Readiness
-	require.Equal(t, hopReadinessPath, readiness.Path)
+	require.Equal(t, hop.ReadinessPath, readiness.Path)
 	require.Equal(t, []string{"200", "204"}, readiness.Statuses)
 }
 
@@ -493,7 +477,7 @@ func TestAPackagedVerifierIsNotMistakenForAnAbsentOne(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "src", "hop", "__init__.py"),
 		[]byte("class HopAdmission:\n    pass\n"), 0o644))
 
-	stack, err := readHopStack(source)
+	stack, err := hop.ReadStack(source)
 	require.NoError(t, err)
-	require.True(t, stack.complete(), "a packaged verifier was read as absent")
+	require.True(t, stack.Complete(), "a packaged verifier was read as absent")
 }

@@ -10,9 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	runners "github.com/codefly-dev/core/runners/base"
 	"github.com/codefly-dev/core/runners/testmatrix"
-	"github.com/stretchr/testify/require"
+	"github.com/codefly-dev/service-python/pkg/nixflake"
+	"github.com/codefly-dev/service-python/pkg/startedartifact"
 )
 
 // TestNixBackendToolchain exercises the backend main.go advertises as
@@ -25,7 +28,7 @@ import (
 // ci.yml's `nix` job is the one that asserts the backend exists.
 func TestNixBackendToolchain(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, ensureNixFlake(dir))
+	require.NoError(t, nixflake.Ensure(dir))
 
 	testmatrix.ForEachEnvironment(t, dir,
 		func(t *testing.T, env runners.RunnerEnvironment) {
@@ -59,7 +62,7 @@ func TestNixBackendNamesTheInterpreterItWouldRun(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "pyproject.toml"),
 		[]byte("[project]\nname = \"nix-probe\"\nversion = \"0.0.0\"\nrequires-python = \">=3.10\"\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "src", "main.py"), []byte("app = None\n"), 0o644))
-	require.NoError(t, ensureNixFlake(dir))
+	require.NoError(t, nixflake.Ensure(dir))
 
 	runtime := NewRuntime(NewService())
 	runtime.Location = dir
@@ -76,7 +79,7 @@ func TestNixBackendNamesTheInterpreterItWouldRun(t *testing.T) {
 			sync.WithOutput(&synced)
 			require.NoError(t, sync.Run(context.Background()), "uv sync in the devShell: %s", synced.String())
 
-			interpreter, err := runtime.probeInterpreter(context.Background(), env, nil)
+			interpreter, err := startedartifact.ProbeInterpreter(context.Background(), env, runtime.Service.SourceLocation, nil)
 			require.NoError(t, err)
 			require.True(t, filepath.IsAbs(interpreter), "%s is not absolute", interpreter)
 			info, err := os.Stat(interpreter)
