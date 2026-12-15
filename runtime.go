@@ -451,7 +451,7 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 	if err != nil {
 		return nil, "", s.Wool.Wrapf(err, "cannot get environment variables")
 	}
-	env.WithEnvironmentVariables(ctx, allEnvs...)
+	env.WithEnvironmentVariables(ctx, withoutListenHost(allEnvs)...)
 	env.WithEnvironmentVariables(ctx, resources.Env("PYTHONUNBUFFERED", 1))
 
 	s.runnerMu.Lock()
@@ -863,9 +863,7 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 	if err != nil {
 		return s.Base.Runtime.StartErrorf(err, "getting environment variables")
 	}
-	startEnvs := slices.DeleteFunc(slices.Clone(requestEnvs), func(env *resources.EnvironmentVariable) bool {
-		return env.Key == listenHostKey
-	})
+	startEnvs := withoutListenHost(requestEnvs)
 	if !containerNetwork && (s.grpcPort != 0 || s.connectPort != 0) {
 		startEnvs = append(startEnvs, resources.Env(listenHostKey, privateListenHost))
 	}
@@ -1103,6 +1101,14 @@ const (
 	// Local binding policy, independent of the endpoint advertised to clients.
 	privateListenHost = "127.0.0.1"
 )
+
+// The agent owns this setting. Both the runner's inherited environment and
+// the service process can carry overrides from a previous Start.
+func withoutListenHost(envs []*resources.EnvironmentVariable) []*resources.EnvironmentVariable {
+	return slices.DeleteFunc(slices.Clone(envs), func(env *resources.EnvironmentVariable) bool {
+		return env.Key == listenHostKey
+	})
+}
 
 // uvicornArgs renders the `uv run` invocation. --reload is conditional: it
 // makes uvicorn fork a supervisor that re-executes the app on source edits,

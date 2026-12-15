@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -310,4 +311,34 @@ func TestInitAfterStopBuildsAFreshEnvironment(t *testing.T) {
 	for _, variable := range inherited {
 		require.NotEqual(t, key, variable.Key, "a fresh runner must not inherit the previous Start's dependency")
 	}
+}
+
+// Start can filter its own process variables and still leak a reserved key
+// through the next runner's inherited environment. Exercise both layers.
+func TestReplacementRunnerHasNoStaleListenHost(t *testing.T) {
+	isolateWorkingDir(t)
+	t.Setenv(listenHostKey, "")
+	rt, _ := initTestRuntime(t)
+	ctx := t.Context()
+	env := &fakeRunnerEnvironment{}
+	rt.runnerEnvironment = env
+	rt.grpcPort = 9090
+	started, err := rt.Start(ctx, &runtimev1.StartRequest{
+		Overrides: map[string]string{listenHostKey: "invalid-previous-override"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, runtimev1.StartStatus_STARTED, started.GetStatus().GetState(), started.GetStatus().GetMessage())
+	require.Equal(t, []string{privateListenHost}, processEnv(uvicornProc(t, env), listenHostKey))
+	_, err = rt.Stop(ctx, &runtimev1.StopRequest{})
+	require.NoError(t, err)
+
+	replacement, _, err := rt.runnerEnv(ctx)
+	require.NoError(t, err)
+	defer rt.Stop(ctx, &runtimev1.StopRequest{})
+	proc, err := replacement.NewProcess("python3", "-c", "import os; print('host=' + os.getenv('CODEFLY_LISTEN_HOST', ''))")
+	require.NoError(t, err)
+	var output bytes.Buffer
+	proc.WithOutput(&output)
+	require.NoError(t, proc.Run(ctx))
+	require.Equal(t, "host=\n", output.String())
 }
