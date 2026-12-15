@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/codefly-dev/core/agents/communicate"
 	"github.com/codefly-dev/core/agents/services"
@@ -19,6 +21,7 @@ import (
 	builderv1 "github.com/codefly-dev/core/generated/go/codefly/services/builder/v1"
 	"github.com/codefly-dev/core/languages"
 	"github.com/codefly-dev/core/resources"
+	pythonrunner "github.com/codefly-dev/core/runners/python"
 	"github.com/codefly-dev/core/shared"
 	"github.com/codefly-dev/core/standards"
 	"github.com/codefly-dev/core/templates"
@@ -948,3 +951,57 @@ var builderFS embed.FS
 
 //go:embed templates/deployment
 var deploymentFS embed.FS
+
+// Init prepares the project for what the host builds next. The host calls it
+// before it asks for a recipe, for a deployment and for a local run that starts
+// the service from its image alike.
+func (s *Builder) Init(ctx context.Context, req *builderv1.InitRequest) (*builderv1.InitResponse, error) {
+	resp, err := s.Builder.Init(ctx, req)
+	if err != nil {
+		return resp, err
+	}
+	if err := s.ensureProjectLock(s.Wool.Inject(ctx)); err != nil {
+		return s.Base.Builder.InitError(err)
+	}
+	return resp, nil
+}
+
+// ensureProjectLock resolves the lock of a project that is its own uv root and
+// has none yet, as the first native run does (`uv sync` writes it).
+//
+// The scaffold ships no uv.lock and the recipe copies one. A native run used to
+// be what created it; a run that starts the service from its image builds
+// before any runtime is initialized, so a service created a minute ago failed
+// in the Dockerfile's COPY with nothing naming the cause. It is done here and
+// not while the recipe is emitted: emitting reads the project and resolves
+// nothing, and a lock appearing under it would change what it reads.
+//
+// A member of a uv workspace is left alone: its lock is the workspace root's,
+// and the recipe already says what to run there. Without uv on the host there
+// is nothing to resolve with; that is said, and the build is left to fail on
+// the missing file as it did.
+func (s *Builder) ensureProjectLock(ctx context.Context) error {
+	if _, err := os.Stat(filepath.Join(s.SourceLocation, "pyproject.toml")); err != nil {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(s.SourceLocation, "uv.lock")); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if root, err := uvproject.WorkspaceRoot(s.Location, s.SourceLocation); err != nil || root != "" {
+		return err
+	}
+	if !pythonrunner.HasUVRuntime() {
+		s.Wool.Warn("the project has no uv.lock, which the image is built from, and uv is not installed to resolve one: run `uv lock` there",
+			wool.DirField(s.SourceLocation))
+		return nil
+	}
+	s.Wool.Forwardf("resolving uv.lock for %s: it had none, and the image is built from it (commit the file)", s.SourceLocation)
+	resolve := exec.CommandContext(ctx, "uv", "lock")
+	resolve.Dir = s.SourceLocation
+	if out, err := resolve.CombinedOutput(); err != nil {
+		return fmt.Errorf("cannot resolve uv.lock in %s: %w\n%s", s.SourceLocation, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}

@@ -69,6 +69,20 @@ procedure, including why the readiness probe has to move off `/version`, is
 - Dockerfile and verifiable build plan generation (requires `output_directory`); the CLI owns image builds, builder selection, caching, and publishing
 - Kubernetes deployment
 
+## Running from the built image
+
+Under the container runtime context, `codefly run` builds this recipe, loads the
+image locally and starts the service from it, so what runs is what a deployment
+would run. Select it for a run, or name it in a run profile:
+
+```sh
+codefly run service --runtime-context-for api=container
+```
+
+There is no hot reload and no `uv sync` of the checkout: a source change reaches
+the service on the next run, which rebuilds the image only when its inputs
+changed.
+
 ## Container runtime updates
 
 The default runtime is the Core Python companion, pinned to its multi-platform

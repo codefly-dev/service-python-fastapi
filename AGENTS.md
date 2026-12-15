@@ -181,9 +181,9 @@ into `templates/factory/code/pyproject.toml.tmpl` yourself.
   and managed Python installations live in separate writable mounts so a venv
   can reuse its interpreter across container restarts.
 - **The runtime image is pinned.** `docker-image` rejects a bare name and
-  `:latest`. The default `ghcr.io/codefly-dev/python` companion is built from
-  core and pinned by the digest of its multi-platform index — prefer it. Its tag
-  must equal the linked core's companion version (test-enforced).
+  `:latest`; the default `ghcr.io/codefly-dev/python` companion is pinned by
+  index digest and its tag must equal core's companion version. A container run
+  starts the service's own image instead: [docs/built-image-run.md](docs/built-image-run.md).
 - **A user's `flake.nix` is never overwritten.** The embedded flake is written
   only when the source dir has none.
 - **Release needs cgo.** The binary links core's tree-sitter grammars, so
