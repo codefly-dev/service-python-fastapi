@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -190,6 +191,16 @@ type Runtime struct {
 	// can still fire one after StopWatcher — so Start consults this rather
 	// than launching a process against resources Destroy is removing.
 	destroyed bool
+
+	// builtImage is the image a container run starts this service from
+	// (runtime-init-image/v1), guarded by runnerMu: the one the manifest names
+	// (`runtime-image`), else the one the run built from this service's own
+	// recipe and handed to Init. When it is set, Start runs that image — the
+	// artifact a deployment would run — instead of uvicorn on the checkout.
+	// builtImageLocal is set for the run's own build, which is in the engine
+	// already and is never pulled.
+	builtImage      *resources.DockerImage
+	builtImageLocal bool
 }
 
 func NewRuntime(svc *Service) *Runtime {
@@ -298,8 +309,20 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 	var env runners.RunnerEnvironment
 	var cacheLocation string
 
-	switch {
-	case s.Base.Runtime.IsContainerRuntime():
+	// A service started from its built image does not run in this environment:
+	// it only serves Code, Tooling and the tests. So it takes the backend a
+	// host-based run would, and publishes no port — the image's container owns
+	// the service's.
+	s.runnerMu.Lock()
+	servesBuiltImage := s.builtImage != nil
+	s.runnerMu.Unlock()
+	toolchain := s.Base.Runtime.RuntimeContext
+	if servesBuiltImage {
+		toolchain = pythonhelpers.SetPythonRuntimeContext(resources.NewRuntimeContextFree())
+	}
+
+	switch toolchain.GetKind() {
+	case resources.RuntimeContextContainer:
 		dockerEnv, err := dockerrun.NewDockerEnvironment(ctx, image, s.Identity.WorkspacePath, s.UniqueWithWorkspace())
 		if err != nil {
 			return nil, "", s.Wool.Wrapf(err, "cannot create docker runner")
@@ -324,7 +347,7 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 		// host where the user isn't root (e.g. Linux CI).
 		dockerEnv.WithUser(fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
 
-		if s.FastAPI.HTTPEndpoint != nil {
+		if !servesBuiltImage && s.FastAPI.HTTPEndpoint != nil {
 			instance, err := resources.FindNetworkInstanceInNetworkMappings(ctx, s.NetworkMappings, s.FastAPI.HTTPEndpoint, resources.NewNativeNetworkAccess())
 			if err != nil {
 				return nil, "", s.Wool.Wrapf(err, "cannot find network instance")
@@ -332,7 +355,7 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 			dockerEnv.WithPort(ctx, uint16(instance.Port))
 		}
 
-		if s.FastAPI.GRPCEndpoint != nil {
+		if !servesBuiltImage && s.FastAPI.GRPCEndpoint != nil {
 			grpcInstance, grpcErr := resources.FindNetworkInstanceInNetworkMappings(ctx, s.NetworkMappings, s.FastAPI.GRPCEndpoint, resources.NewNativeNetworkAccess())
 			if grpcErr != nil {
 				return nil, "", s.Wool.Wrapf(grpcErr, "cannot find grpc network instance")
@@ -340,7 +363,7 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 			dockerEnv.WithPort(ctx, uint16(grpcInstance.Port))
 		}
 
-		if s.FastAPI.ConnectEndpoint != nil {
+		if !servesBuiltImage && s.FastAPI.ConnectEndpoint != nil {
 			connectInstance, connectErr := resources.FindNetworkInstanceInNetworkMappings(ctx, s.NetworkMappings, s.FastAPI.ConnectEndpoint, resources.NewNativeNetworkAccess())
 			if connectErr != nil {
 				return nil, "", s.Wool.Wrapf(connectErr, "cannot find connect network instance")
@@ -386,7 +409,7 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) (runners.RunnerEn
 		dockerEnv.WithEnvironmentVariables(ctx, resources.Env("UV_PYTHON_INSTALL_DIR", "/uv-python"))
 		env = dockerEnv
 
-	case s.Base.Runtime.IsNixRuntime():
+	case resources.RuntimeContextNix:
 		// Provision the devShell (python3 + uv) when the project doesn't ship a
 		// flake.nix, so NewNixEnvironment has something to materialize.
 		if err := nixflake.Ensure(s.Service.SourceLocation); err != nil {
@@ -494,6 +517,24 @@ func (s *Runtime) Init(ctx context.Context, req *runtimev1.InitRequest) (*runtim
 		return s.Base.Runtime.InitError(err)
 	}
 
+	// The image this run starts the service from. The manifest's choice wins
+	// over the one the run built, and is validated whatever the context: a
+	// valid supplied image must not hide a manifest pinned to `latest`, nor a
+	// native run a manifest the next container run would refuse. Only a
+	// container run starts an image.
+	selected, fromManifest, err := dockerrun.SelectRuntimeImage(s.FastAPI.Settings.ServiceImage, req.GetRuntimeImage())
+	if err != nil {
+		return s.Base.Runtime.InitErrorf(err, "cannot select the image to run")
+	}
+	var builtImage *resources.DockerImage
+	if selected != nil && s.Base.Runtime.IsContainerRuntime() {
+		builtImage = selected
+		s.Wool.Forwardf("this run starts the image %s", builtImage.FullName())
+	}
+	s.runnerMu.Lock()
+	s.builtImage, s.builtImageLocal = builtImage, builtImage != nil && !fromManifest
+	s.runnerMu.Unlock()
+
 	s.Wool.Forwardf("starting execution environment in %s mode", s.Base.Runtime.RuntimeContext.Kind)
 
 	s.EnvironmentVariables.SetRuntimeContext(s.Base.Runtime.RuntimeContext)
@@ -511,14 +552,22 @@ func (s *Runtime) Init(ctx context.Context, req *runtimev1.InitRequest) (*runtim
 		return s.Base.Runtime.InitError(err)
 	}
 
-	env, cacheLocation, err := s.runnerEnv(ctx)
-	if err != nil {
-		return s.Base.Runtime.InitErrorf(err, "cannot create runner environment")
-	}
+	// A service started from its image runs nothing in a runner environment,
+	// so none is created for it: preparing one meant a missing uv, or a
+	// companion that would not pull, failed a run that needed neither. Code,
+	// Tooling and the tests resolve their own when they are asked for.
+	var env runners.RunnerEnvironment
+	var cacheLocation string
+	if builtImage == nil {
+		env, cacheLocation, err = s.runnerEnv(ctx)
+		if err != nil {
+			return s.Base.Runtime.InitErrorf(err, "cannot create runner environment")
+		}
 
-	s.Wool.Debug("init for runner environment")
-	if err := env.Init(ctx); err != nil {
-		return s.Base.Runtime.InitError(err)
+		s.Wool.Debug("init for runner environment")
+		if err := env.Init(ctx); err != nil {
+			return s.Base.Runtime.InitError(err)
+		}
 	}
 
 	if err := s.EnvironmentVariables.AddConfigurations(ctx, req.Configuration); err != nil {
@@ -584,6 +633,13 @@ func (s *Runtime) Init(ctx context.Context, req *runtimev1.InitRequest) (*runtim
 		return s.Base.Runtime.InitError(refusal)
 	} else if warn != "" {
 		s.Wool.Warn(warn)
+	}
+
+	if builtImage != nil {
+		// The image carries its own environment and its own OpenAPI document,
+		// resolved when it was built. Syncing the checkout's would spend the
+		// time this run exists to save, on an environment nothing starts in.
+		return s.Base.Runtime.InitResponse()
 	}
 
 	// uv sync: one command, reads pyproject.toml + uv.lock (creates lock if
@@ -698,7 +754,9 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 	// process: with hot reload, uvicorn re-imports whatever is on disk inside
 	// that process, so an edit made during a developer run would otherwise be
 	// what serves until the next launch.
-	if stack.Complete() {
+	// A built image carries the entry it was built with; nothing written into
+	// the checkout reaches it.
+	if stack.Complete() && s.builtImage == nil {
 		if err := hopEntry.Write(s.Service.SourceLocation); err != nil {
 			return s.Base.Runtime.StartError(err)
 		}
@@ -707,6 +765,11 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 	inputs := launch.StartInputs(req)
 	fingerprint := launchInputs(inputs, s.port, s.grpcPort, s.connectPort, s.FastAPI.Settings.HotReload) +
 		fmt.Sprintf("\ninit-fixture %q\nserved-app %q", s.initFixture, hop.ServedApp(s.hopStack))
+	if s.builtImage != nil {
+		// A rebuilt image is a different process to run, however unchanged the
+		// request and the ports are.
+		fingerprint += fmt.Sprintf("\nbuilt-image %q", s.builtImage.FullName())
+	}
 
 	if s.runner != nil {
 		switch {
@@ -742,21 +805,25 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 		s.Base.StopWatcher()
 	}
 
-	if s.runnerEnvironment == nil {
+	if s.runnerEnvironment == nil && s.builtImage == nil {
 		// Init must run before Start; without it NewProcess below nil-derefs
 		// and panics the agent. Fail loudly with a clear error instead.
 		return s.Base.Runtime.StartError(s.Wool.NewError("runner environment not initialized (Init must run before Start)"))
 	}
 
-	// The logging configuration uvicorn is started with (uvicorn_logging.go),
-	// written beside the project so the filter module is importable from the
-	// working directory uvicorn puts on sys.path.
-	if err := writeUvicornLogging(ctx, s.Service.SourceLocation); err != nil {
-		return s.Base.Runtime.StartError(err)
-	}
-	proc, err := s.runnerEnvironment.NewProcess("uv", uvicornArgs(hop.ServedApp(s.hopStack), s.port, s.FastAPI.Settings.HotReload)...)
-	if err != nil {
-		return s.Base.Runtime.StartError(err)
+	var proc runners.Proc
+	if s.builtImage == nil {
+		// The logging configuration uvicorn is started with (uvicorn_logging.go),
+		// written beside the project so the filter module is importable from the
+		// working directory uvicorn puts on sys.path.
+		if err := writeUvicornLogging(ctx, s.Service.SourceLocation); err != nil {
+			return s.Base.Runtime.StartError(err)
+		}
+		var err error
+		proc, err = s.runnerEnvironment.NewProcess("uv", uvicornArgs(hop.ServedApp(s.hopStack), s.port, s.FastAPI.Settings.HotReload)...)
+		if err != nil {
+			return s.Base.Runtime.StartError(err)
+		}
 	}
 
 	if inputs != s.startInputs {
@@ -765,57 +832,89 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 		}
 	}
 
-	startEnvs, err := s.processEnvironment(req)
+	requestEnvs, err := s.processEnvironment(req)
 	if err != nil {
 		return s.Base.Runtime.StartErrorf(err, "getting environment variables")
 	}
-
-	tail := launch.NewTailWriter(launch.TailLines)
-	proc.WithOutput(io.MultiWriter(s.Logger, tail))
-	proc.WithDir(s.Service.SourceLocation)
-
-	proc.WithEnvironmentVariables(ctx, startEnvs...)
+	startEnvs := slices.Clone(requestEnvs)
 	if s.grpcPort != 0 {
 		// The FastAPI lifespan boots the grpc.aio listener on this port
 		// (src/rpc/server.py); in container/k8s the app falls back to the
 		// standard gRPC port when the variable is unset. The agent owns the
 		// mapped port, so it is applied after the overrides and wins over a
 		// `--set` naming the same key.
-		proc.WithEnvironmentVariables(ctx, resources.Env("CODEFLY_GRPC_PORT", s.grpcPort))
+		startEnvs = append(startEnvs, resources.Env("CODEFLY_GRPC_PORT", s.grpcPort))
 	}
 	if s.connectPort != 0 {
 		// The same for the Connect face (src/rpc/connect_gen.py), which the
 		// app starts over the gRPC server on this variable alone: unset, it
 		// serves no face.
-		proc.WithEnvironmentVariables(ctx, resources.Env("CODEFLY_CONNECT_PORT", s.connectPort))
+		startEnvs = append(startEnvs, resources.Env("CODEFLY_CONNECT_PORT", s.connectPort))
 	}
 
-	// What this launch runs, asked of uv in the environment this process is
-	// being given — the overrides above included, since one of them can move
-	// the project environment uv resolves (startedartifact.go). It is a
-	// property of the launch, so it is resolved here rather than in Init and
-	// re-reported unchanged by a later Start that keeps this process.
-	s.interpreter = s.launchedInterpreter(ctx, startEnvs)
+	tail := launch.NewTailWriter(launch.TailLines)
+	output := io.MultiWriter(s.Logger, tail)
+
+	// served is what this start runs, and launch is what starts it: uvicorn on
+	// the checkout through uv, or the container of the image the run built.
+	var served servedProcess
+	var launchServed func(context.Context) error
+	if s.builtImage != nil {
+		container, err := s.builtImageContainer(ctx, startEnvs, output)
+		if err != nil {
+			return s.Base.Runtime.StartError(err)
+		}
+		served = builtImageProcess{container: container}
+		launchServed = func(context.Context) error {
+			// Creation belongs to this request; the container then outlives it
+			// on its own, as a container does. Init may have created it before
+			// failing, so a failed launch removes what it left. A container
+			// Init found and was refused is not held by the environment, so
+			// this cannot touch another owner's.
+			if err := container.Init(ctx); err != nil {
+				return errors.Join(err, container.Shutdown(context.WithoutCancel(ctx)))
+			}
+			return nil
+		}
+	} else {
+		proc.WithOutput(output)
+		proc.WithDir(s.Service.SourceLocation)
+		proc.WithEnvironmentVariables(ctx, startEnvs...)
+
+		// What this launch runs, asked of uv in the environment this process is
+		// being given — the overrides above included, since one of them can move
+		// the project environment uv resolves (startedartifact.go). It is a
+		// property of the launch, so it is resolved here rather than in Init and
+		// re-reported unchanged by a later Start that keeps this process.
+		s.interpreter = s.launchedInterpreter(ctx, requestEnvs)
+		served, launchServed = proc, proc.Start
+	}
 
 	// The process must outlive this RPC, so it runs under a background context
 	// — cancellable, so Stop, Destroy and a replacement can tell the supervisor
 	// below that the exit it is about to see was asked for.
 	runningContext, cancel := context.WithCancel(s.Wool.Inject(context.Background()))
-	handle := &runnerHandle{proc: proc, cancel: cancel, tail: tail}
+	handle := &runnerHandle{proc: served, cancel: cancel, tail: tail}
 
 	s.runner = handle
 	s.startInputs = inputs
 	s.launchInputs = fingerprint
 
-	if s.FastAPI.Settings.HotReload {
+	// A built image does not change when the source does, so there is nothing
+	// for a watcher to reload.
+	if s.FastAPI.Settings.HotReload && s.builtImage == nil {
 		conf := services.NewWatchConfiguration(requirements)
 		if err := s.SetupWatcher(ctx, conf, s.EventHandler); err != nil {
 			s.Wool.Warn("error in watcher", wool.ErrField(err))
 		}
 	}
 
-	s.Infof("starting fastapi app via uv")
-	if err := proc.Start(runningContext); err != nil {
+	if s.builtImage != nil {
+		s.Infof("starting fastapi app from its built image")
+	} else {
+		s.Infof("starting fastapi app via uv")
+	}
+	if err := launchServed(runningContext); err != nil {
 		cancel()
 		s.runner = nil // failed to start — don't leave a dead proc on the struct
 		return s.Base.Runtime.StartError(err)
@@ -1003,7 +1102,7 @@ func uvicornArgs(app string, port uint16, hotReload bool) []string {
 // supervisor compares identity to tell whether the exit it observed still
 // describes the service.
 type runnerHandle struct {
-	proc   runners.Proc
+	proc   servedProcess
 	cancel context.CancelFunc
 	tail   *launch.TailWriter
 
@@ -1011,6 +1110,57 @@ type runnerHandle struct {
 	// Start landing before the supervisor reaches the mutex still sees a dead
 	// generation rather than a live-looking handle.
 	exited atomic.Bool
+}
+
+// servedProcess is what a start left serving, as the lifecycle needs it: the
+// uvicorn process on the checkout, or the container of the built image.
+type servedProcess interface {
+	Stop(ctx context.Context) error
+	Wait(ctx context.Context) error
+	IsRunning(ctx context.Context) (bool, error)
+}
+
+// builtImageProcess is the container of the image the run built, seen as the
+// process it is. Stopping it removes the container: nothing in it is kept, and
+// the next start runs whatever image that run hands over.
+type builtImageProcess struct {
+	container *dockerrun.DockerEnvironment
+}
+
+func (p builtImageProcess) Stop(ctx context.Context) error { return p.container.Shutdown(ctx) }
+func (p builtImageProcess) Wait(ctx context.Context) error { return p.container.Wait(ctx) }
+func (p builtImageProcess) IsRunning(ctx context.Context) (bool, error) {
+	return p.container.IsRunning(ctx)
+}
+
+// builtImageContainer prepares the container that runs the image the run built
+// from this service's recipe: the artifact a deployment runs, with the
+// environment a native start hands uvicorn. No source is mounted and nothing is
+// synced, so what serves is the image and only the image.
+//
+// The image's uvicorn binds the standard HTTP port (builder.go), which is
+// published on the port Codefly allocated. The gRPC server and the Connect face
+// bind the ports the environment names, as they do natively, so those are
+// published as they are.
+func (s *Runtime) builtImageContainer(ctx context.Context, envs []*resources.EnvironmentVariable, output io.Writer) (*dockerrun.DockerEnvironment, error) {
+	// Named and labelled as this service's image container, and for the run's
+	// own build, local-only: an image missing from the engine fails the start
+	// instead of being fetched from a registry.
+	container, err := dockerrun.NewServiceImageEnvironment(ctx, s.builtImage, s.UniqueWithWorkspace(), s.Identity, s.builtImageLocal)
+	if err != nil {
+		return nil, s.Wool.Wrapf(err, "cannot run the built image %s", s.builtImage.FullName())
+	}
+	container.WithOutput(output)
+	container.WithEnvironmentVariables(ctx, envs...)
+	if s.port != 0 {
+		container.WithPortMapping(ctx, s.port, uint16(httpContainerPort()))
+	}
+	for _, port := range []uint16{s.grpcPort, s.connectPort} {
+		if port != 0 {
+			container.WithPort(ctx, port)
+		}
+	}
+	return container, nil
 }
 
 // runnerAlive reports whether the process behind the handle is still up. The
@@ -1249,6 +1399,14 @@ func (s *Runtime) Destroy(ctx context.Context, req *runtimev1.DestroyRequest) (*
 			errs = append(errs, err)
 		}
 	}
+	// The container of a built image is removed when it is stopped. One a
+	// previous agent left behind is acquired by its name, and only when it is
+	// bound to this service.
+	if isContainer {
+		if err := dockerrun.ShutdownServiceImageContainer(ctx, s.UniqueWithWorkspace(), s.Identity); err != nil {
+			errs = append(errs, s.Wool.Wrapf(err, "cannot remove the built image's container"))
+		}
+	}
 
 	// Last, and only once nothing is executing any more. In container mode the
 	// venv and the uv cache are bind-mounted out of this directory, so wiping
@@ -1272,18 +1430,10 @@ func (s *Runtime) Destroy(ctx context.Context, req *runtimev1.DestroyRequest) (*
 // registered under, for a Destroy holding no environment of its own.
 func (s *Runtime) destroyContainerByIdentity(ctx context.Context) error {
 	s.Wool.Debug("running in container")
-	image, err := s.resolveRuntimeImage()
-	if err != nil {
-		// The container is found by name, never by image, so an override this
-		// agent cannot parse must not be what leaves it running.
-		s.Wool.Warn("cannot resolve the runtime image, falling back to the default", wool.ErrField(err))
-		image = runtimeImage
-	}
-	dockerEnv, err := dockerrun.NewDockerEnvironment(ctx, image, s.Service.SourceLocation, s.Base.Runtime.UniqueWithWorkspace())
-	if err != nil {
-		return s.Wool.Wrapf(err, "cannot reach the container environment")
-	}
-	if err := dockerEnv.Shutdown(ctx); err != nil {
+	// By name, with no image: an environment built for the purpose pulled the
+	// companion first, which made tearing down a service that never used one
+	// wait on a download, and then held no container to remove.
+	if err := dockerrun.ShutdownNamedContainer(ctx, s.Base.Runtime.UniqueWithWorkspace()); err != nil {
 		return s.Wool.Wrapf(err, "cannot shut down the container environment")
 	}
 	return nil

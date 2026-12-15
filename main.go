@@ -103,6 +103,12 @@ type Settings struct {
 	// pinned by this agent). Field named RuntimeImage (not DockerImage) to avoid
 	// colliding with services.Base.DockerImage(req).
 	RuntimeImage string `yaml:"docker-image"`
+
+	// ServiceImage names the image a container run starts this service from,
+	// instead of the one the run builds from the recipe. A name with an
+	// explicit tag or a sha256 digest; `latest`, in any form, is refused. It is
+	// not `docker-image`, which names the companion the checkout runs in.
+	ServiceImage string `yaml:"runtime-image,omitempty"`
 }
 
 // runtimeImage is the codefly-built Python runtime companion, built from
@@ -265,6 +271,10 @@ func (s *Service) GetAgentInformation(ctx context.Context, _ *agentv1.AgentInfor
 	// capability is advertised because this agent calls
 	// ReportStartedArtifact; an agent that does not must not advertise it.
 	advertisement.Contract.Capabilities = append(advertisement.Contract.Capabilities, contract.RuntimeStartedArtifact)
+	// Init takes the image the run built from this agent's recipe and Start runs
+	// it (builtImageContainer). Advertising this is what makes a container run
+	// build that image at all, so it is claimed only because it is used.
+	advertisement.Contract.Capabilities = append(advertisement.Contract.Capabilities, contract.RuntimeInitImage)
 	return advertisement, nil
 }
 
