@@ -317,7 +317,8 @@ func TestInitAfterStopBuildsAFreshEnvironment(t *testing.T) {
 // through the next runner's inherited environment. Exercise both layers.
 func TestReplacementRunnerHasNoStaleListenHost(t *testing.T) {
 	isolateWorkingDir(t)
-	t.Setenv(listenHostKey, "")
+	t.Setenv(listenHostKey, "") // Restore the original value, if any, at cleanup.
+	require.NoError(t, os.Unsetenv(listenHostKey))
 	rt, _ := initTestRuntime(t)
 	ctx := t.Context()
 	env := &fakeRunnerEnvironment{}
@@ -335,10 +336,10 @@ func TestReplacementRunnerHasNoStaleListenHost(t *testing.T) {
 	replacement, _, err := rt.runnerEnv(ctx)
 	require.NoError(t, err)
 	defer rt.Stop(ctx, &runtimev1.StopRequest{})
-	proc, err := replacement.NewProcess("python3", "-c", "import os; print('host=' + os.getenv('CODEFLY_LISTEN_HOST', ''))")
+	proc, err := replacement.NewProcess("python3", "-c", "import os; print('CODEFLY_LISTEN_HOST' in os.environ)")
 	require.NoError(t, err)
 	var output bytes.Buffer
 	proc.WithOutput(&output)
 	require.NoError(t, proc.Run(ctx))
-	require.Equal(t, "host=\n", output.String())
+	require.Equal(t, "False\n", output.String())
 }
