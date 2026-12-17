@@ -3,12 +3,12 @@ module github.com/codefly-dev/service-python-fastapi
 go 1.27.5
 
 require (
-	github.com/codefly-dev/authority/libraries/authority-client/go v0.2.1-0.20261125191925-75e89768397f
-	github.com/codefly-dev/authority/libraries/hop/go v0.2.1-0.20261125191925-75e89768397f
+	github.com/codefly-dev/authority/libraries/authority-client/go v0.5.1
+	github.com/codefly-dev/authority/libraries/hop/go v0.5.1
 	github.com/codefly-dev/core v0.20.10
 	github.com/codefly-dev/service-python v0.0.72
 	github.com/stretchr/testify v1.12.1
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.86.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
