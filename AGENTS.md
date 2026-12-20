@@ -198,7 +198,7 @@ carried here:
 - `lifecycle-test-triage` — a lifecycle test is red or hanging, and you need to
   tell a real regression from daemon contention, a silent skip, or the timeout.
 
-## Workflow
+## Workflow — [Upstream first](README.md#upstream-first)
 
 - Branch and PR; never commit to `main`. Conventional Commits for the title.
 - Bumping a dependency: `go get` does not tidy. Run `go mod tidy` afterwards,

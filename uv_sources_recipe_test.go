@@ -106,6 +106,8 @@ func dockerfileOf(t *testing.T, outputDir string, plan *builderv1.DockerBuildPla
 // relative path leads nowhere.
 func TestBuildRecipeCarriesEscapingUVPathSource(t *testing.T) {
 	builder, locked := escapingSourceBuilder(t)
+	writeFile(t, filepath.Join(builder.Location, "build-recipes", "old", "marker"), "archive")
+	writeFile(t, filepath.Join(builder.Location, "code", "build-recipes", "input"), "source")
 	outputDir := t.TempDir()
 	plan := emitRecipe(t, builder, outputDir)
 
@@ -117,6 +119,9 @@ func TestBuildRecipeCarriesEscapingUVPathSource(t *testing.T) {
 	service, err := filepath.Rel(repositoryOf(t, builder.Location), evalSymlinks(t, builder.Location))
 	require.NoError(t, err)
 	library := filepath.Join(filepath.Dir(service), "lib", "code")
+	staged := filepath.Join(outputDir, "context", service)
+	require.NoDirExists(t, filepath.Join(staged, "build-recipes"))
+	require.FileExists(t, filepath.Join(staged, "code", "build-recipes", "input"))
 	for _, rel := range []string{
 		filepath.Join("context", service, "code", "pyproject.toml"),
 		filepath.Join("context", service, "service.codefly.yaml"),
