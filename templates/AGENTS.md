@@ -169,3 +169,5 @@ service; a change here that drops one of them drops the proof.
 This repo's own Go tests boot the scaffold for real, so they compose an
 authority for it too: `hop_fixture_test.go`, over
 `libraries/hop/go/hoptest` at the same authority commit the scaffold pins.
+
+Follow [Upstream first](../README.md#upstream-first) for backend, UI and playground changes.

@@ -335,12 +335,21 @@ func TestRestrictedDeploymentLeavesTheNamespaceToTheEnvironment(t *testing.T) {
 	kustomization, err := os.ReadFile(filepath.Join(restricted, "base", "kustomization.yaml"))
 	require.NoError(t, err)
 	require.NotContains(t, string(kustomization), "namespace.yaml")
+	// GitOps also inspects files outside the kustomization resource list.
+	body, err := os.ReadFile(filepath.Join(restricted, "base", "namespace.yaml"))
+	if !os.IsNotExist(err) {
+		require.NoError(t, err)
+		require.Empty(t, strings.TrimSpace(string(body)))
+	}
 	require.Contains(t, string(kustomization), "deployment.yaml")
 
 	local := renderProfile(t, builderv1.KubernetesOutputProfile_KUBERNETES_OUTPUT_PROFILE_EPHEMERAL_LOCAL_APPLY_V1)
 	kustomization, err = os.ReadFile(filepath.Join(local, "base", "kustomization.yaml"))
 	require.NoError(t, err)
 	require.Contains(t, string(kustomization), "namespace.yaml")
+	body, err = os.ReadFile(filepath.Join(local, "base", "namespace.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(body), "kind: Namespace")
 }
 
 // The HTTP listener's port is the standard REST port in every rendered place:
